@@ -1,0 +1,14 @@
+[package]
+name = "qm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+qm-protocol.workspace = true
+base64.workspace = true
+rand = "0.10"
+tokio.workspace = true

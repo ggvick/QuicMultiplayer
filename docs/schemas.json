@@ -1,0 +1,1008 @@
+{
+  "Claim": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "grant": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "grant"
+    ],
+    "title": "Claim",
+    "type": "object"
+  },
+  "Claims": {
+    "$defs": {
+      "Command": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "create_room",
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "capacity": {
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "capacity"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "action",
+              "params"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "invite",
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "room": {
+                    "type": "string"
+                  },
+                  "seat": {
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "room",
+                  "seat"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "action",
+              "params"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "join_room",
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "invite": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "room": {
+                    "type": "string"
+                  },
+                  "seat": {
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "room",
+                  "seat",
+                  "invite",
+                  "origin"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "action",
+              "params"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "kick",
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "room": {
+                    "type": "string"
+                  },
+                  "seat": {
+                    "format": "uint16",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "room",
+                  "seat"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "action",
+              "params"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "close_room",
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "room": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "room"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "action",
+              "params"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "aud": {
+        "type": "string"
+      },
+      "boot": {
+        "type": "string"
+      },
+      "command": {
+        "$ref": "#/$defs/Command"
+      },
+      "exp": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "iat": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "iss": {
+        "type": "string"
+      },
+      "jti": {
+        "type": "string"
+      },
+      "op": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "iss",
+      "aud",
+      "iat",
+      "exp",
+      "jti",
+      "boot",
+      "op",
+      "command"
+    ],
+    "title": "Claims",
+    "type": "object"
+  },
+  "Credentials": {
+    "$defs": {
+      "Policy": {
+        "enum": [
+          "direct_first",
+          "relay_first",
+          "private",
+          "https"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "accepted": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "capacity": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "expires": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "input_seq": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "member": {
+        "type": "string"
+      },
+      "policy": {
+        "$ref": "#/$defs/Policy"
+      },
+      "resume": {
+        "type": "string"
+      },
+      "room": {
+        "type": "string"
+      },
+      "seat": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "session": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session",
+      "resume",
+      "seat",
+      "room",
+      "expires",
+      "accepted",
+      "input_seq",
+      "member",
+      "policy",
+      "capacity"
+    ],
+    "title": "Credentials",
+    "type": "object"
+  },
+  "Datagram": {
+    "$defs": {
+      "Input": {
+        "additionalProperties": false,
+        "properties": {
+          "data": true,
+          "seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "data"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "oneOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "const": "probe",
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "generation",
+          "nonce"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "const": "echo",
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "generation",
+          "nonce"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input": {
+            "$ref": "#/$defs/Input"
+          },
+          "kind": {
+            "const": "input",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "generation",
+          "input"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "Datagram"
+  },
+  "Downlink": {
+    "$defs": {
+      "Input": {
+        "additionalProperties": false,
+        "properties": {
+          "data": true,
+          "seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "data"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "oneOf": [
+      {
+        "properties": {
+          "from": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "const": "probe",
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "generation",
+          "nonce",
+          "from"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "from": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "const": "echo",
+            "type": "string"
+          },
+          "nonce": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "generation",
+          "nonce",
+          "from"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "from": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input": {
+            "$ref": "#/$defs/Input"
+          },
+          "kind": {
+            "const": "input",
+            "type": "string"
+          },
+          "member": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "generation",
+          "input",
+          "from",
+          "member"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "Downlink"
+  },
+  "Error": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "enum": [
+      "invalid",
+      "denied",
+      "expired",
+      "replay",
+      "conflict",
+      "full",
+      "limited",
+      "too_large",
+      "stale",
+      "gap",
+      "unavailable"
+    ],
+    "title": "Error",
+    "type": "string"
+  },
+  "Exchange": {
+    "$defs": {
+      "Event": {
+        "additionalProperties": false,
+        "properties": {
+          "data": true,
+          "seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "data"
+        ],
+        "type": "object"
+      },
+      "Input": {
+        "additionalProperties": false,
+        "properties": {
+          "data": true,
+          "seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "data"
+        ],
+        "type": "object"
+      },
+      "Path": {
+        "enum": [
+          "https",
+          "direct",
+          "quic"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "ack": {
+        "default": 0,
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "events": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/Event"
+        },
+        "type": "array"
+      },
+      "generation": {
+        "default": 0,
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "input": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Input"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "leave": {
+        "default": false,
+        "type": "boolean"
+      },
+      "ready": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Path"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "session": {
+        "default": "",
+        "type": "string"
+      },
+      "signal": {
+        "default": null
+      },
+      "ticket": {
+        "default": false,
+        "type": "boolean"
+      },
+      "wait": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "title": "Exchange",
+    "type": "object"
+  },
+  "Header": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "alg": {
+        "type": "string"
+      },
+      "kid": {
+        "type": "string"
+      },
+      "typ": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "alg",
+      "typ",
+      "kid"
+    ],
+    "title": "Header",
+    "type": "object"
+  },
+  "Info": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "audience": {
+        "type": "string"
+      },
+      "batch": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "boot": {
+        "type": "string"
+      },
+      "command_s": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "event_bytes": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "frame_bytes": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "heartbeat_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "https": {
+        "type": "string"
+      },
+      "poll_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "probe_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "queue": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "request_bytes": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "stun": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "transition_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "transport": {
+        "type": "string"
+      },
+      "version": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "version",
+      "boot",
+      "audience",
+      "https",
+      "transport",
+      "stun",
+      "heartbeat_ms",
+      "probe_ms",
+      "transition_ms",
+      "poll_ms",
+      "command_s",
+      "batch",
+      "event_bytes",
+      "request_bytes",
+      "frame_bytes",
+      "queue"
+    ],
+    "title": "Info",
+    "type": "object"
+  },
+  "Receipt": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "anyOf": [
+      {
+        "properties": {
+          "room": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "room"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "invite": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "invite"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "grant": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "grant"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "Receipt"
+  },
+  "Resume": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "resume": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "resume"
+    ],
+    "title": "Resume",
+    "type": "object"
+  },
+  "Signed": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "token": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "token"
+    ],
+    "title": "Signed",
+    "type": "object"
+  },
+  "Snapshot": {
+    "$defs": {
+      "Delivery": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "event": {
+            "$ref": "#/$defs/Event"
+          },
+          "from": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "member": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cursor",
+          "from",
+          "member",
+          "event"
+        ],
+        "type": "object"
+      },
+      "Event": {
+        "additionalProperties": false,
+        "properties": {
+          "data": true,
+          "seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "data"
+        ],
+        "type": "object"
+      },
+      "Frame": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input": {
+            "$ref": "#/$defs/Input"
+          },
+          "member": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "from",
+          "member",
+          "input"
+        ],
+        "type": "object"
+      },
+      "Input": {
+        "additionalProperties": false,
+        "properties": {
+          "data": true,
+          "seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "data"
+        ],
+        "type": "object"
+      },
+      "Path": {
+        "enum": [
+          "https",
+          "direct",
+          "quic"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "accepted": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "events": {
+        "items": {
+          "$ref": "#/$defs/Delivery"
+        },
+        "type": "array"
+      },
+      "generation": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "inputs": {
+        "items": {
+          "$ref": "#/$defs/Frame"
+        },
+        "type": "array"
+      },
+      "members": {
+        "items": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "path": {
+        "$ref": "#/$defs/Path"
+      },
+      "signal": true,
+      "sources": {
+        "additionalProperties": false,
+        "patternProperties": {
+          "^\\d+$": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ticket": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "generation",
+      "path",
+      "members",
+      "sources",
+      "events",
+      "inputs",
+      "accepted"
+    ],
+    "title": "Snapshot",
+    "type": "object"
+  }
+}

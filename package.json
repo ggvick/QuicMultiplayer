@@ -1,0 +1,23 @@
+{
+  "name": "qm-workspace",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "sdk/*"
+  ],
+  "scripts": {
+    "build": "tsc -p sdk/browser && tsc -p sdk/server",
+    "test": "npm run build && node --test tests/*.test.ts",
+    "e2e": "node tests/browser.mjs",
+    "demo": "node examples/demo.mjs",
+    "config": "node scripts/generate.mjs",
+    "typecheck": "npm run build && tsc --ignoreConfig --noEmit --strict --skipLibCheck --module nodenext --target es2022 --types node tests/*.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "playwright": "1.66.1",
+    "prettier": "^3.10.3",
+    "typescript": "~6.0.0"
+  }
+}

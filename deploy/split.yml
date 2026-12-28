@@ -1,0 +1,95 @@
+# Generated from qm reference by scripts/generate.mjs
+services:
+  qm:
+    image: "${IMAGE_REF:-quicmultiplayer:local}"
+    networks:
+      edge:
+        aliases: ["${BACKEND_HOST:-qm-backend}"]
+    volumes:
+      - "${REGISTRY_DIR:-/srv/qm/games}:/run/qm-games:ro"
+      - "${PEM_DIR:-/srv/qm/tls}:/run/qm-tls:ro"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    stop_grace_period: "${STOP_GRACE:-15s}"
+    cpus: "${CPU_LIMIT:-2.0}"
+    mem_limit: "${MEM_LIMIT:-512m}"
+    pids_limit: ${PIDS_LIMIT:-128}
+    logging:
+      driver: json-file
+      options:
+        max-size: "${LOG_SIZE:-10m}"
+        max-file: "${LOG_FILES:-3}"
+    ports:
+      - "${QUIC_HOST:-127.0.0.1}:${QUIC_PORT:-8443}:${QUIC_TARGET:-8443}/udp"
+    healthcheck:
+      test: ["CMD", "/qm", "healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    environment:
+      QM_COMMAND_S: "${QM_COMMAND_S:-30}"
+      QM_SKEW_S: "${QM_SKEW_S:-3}"
+      QM_INVITE_S: "${QM_INVITE_S:-300}"
+      QM_GRANT_S: "${QM_GRANT_S:-30}"
+      QM_SESSION_S: "${QM_SESSION_S:-3600}"
+      QM_IDLE_S: "${QM_IDLE_S:-300}"
+      QM_CLEANUP_MS: "${QM_CLEANUP_MS:-1000}"
+      QM_RECONNECT_S: "${QM_RECONNECT_S:-30}"
+      QM_HANDSHAKE_MS: "${QM_HANDSHAKE_MS:-5000}"
+      QM_PROBE_MS: "${QM_PROBE_MS:-2000}"
+      QM_HEARTBEAT_MS: "${QM_HEARTBEAT_MS:-1000}"
+      QM_TRANSITION_MS: "${QM_TRANSITION_MS:-8000}"
+      QM_POLL_MS: "${QM_POLL_MS:-10000}"
+      QM_SHUTDOWN_S: "${QM_SHUTDOWN_S:-10}"
+      QM_MAX_ROOMS: "${QM_MAX_ROOMS:-512}"
+      QM_MAX_PLAYERS: "${QM_MAX_PLAYERS:-16}"
+      QM_MAX_SESSIONS: "${QM_MAX_SESSIONS:-2048}"
+      QM_MAX_HANDSHAKES: "${QM_MAX_HANDSHAKES:-64}"
+      QM_MAX_CONNECTIONS: "${QM_MAX_CONNECTIONS:-8192}"
+      QM_MAX_REQUESTS: "${QM_MAX_REQUESTS:-4096}"
+      QM_REQUEST_BYTES: "${QM_REQUEST_BYTES:-65536}"
+      QM_FRAME_BYTES: "${QM_FRAME_BYTES:-1000}"
+      QM_EVENT_BYTES: "${QM_EVENT_BYTES:-4096}"
+      QM_QUEUE: "${QM_QUEUE:-64}"
+      QM_BATCH: "${QM_BATCH:-8}"
+      QM_SOURCE_RPS: "${QM_SOURCE_RPS:-300}"
+      QM_GAME_RPS: "${QM_GAME_RPS:-5000}"
+      QM_BURST: "${QM_BURST:-50}"
+      QM_MAX_SOURCES: "${QM_MAX_SOURCES:-8192}"
+      QM_MAX_COMMANDS: "${QM_MAX_COMMANDS:-16384}"
+      QM_INBOUND_BPS: "${QM_INBOUND_BPS:-8388608}"
+      QM_OUTBOUND_BPS: "${QM_OUTBOUND_BPS:-16777216}"
+      QM_TLS_RELOAD_INTERVAL_S: "${QM_TLS_RELOAD_INTERVAL_S:-30}"
+      QM_RELOAD_DEBOUNCE_MS: "${QM_RELOAD_DEBOUNCE_MS:-200}"
+      QM_TLS_WARN_BEFORE_S: "${QM_TLS_WARN_BEFORE_S:-604800}"
+      QM_TUI_REFRESH_MS: "${QM_TUI_REFRESH_MS:-1500}"
+      QM_STATUS_ROWS: "${QM_STATUS_ROWS:-128}"
+      QM_HEALTH_PORT: "${QM_HEALTH_PORT:-9080}"
+      QM_HTTP_BIND: "${QM_HTTP_BIND:-0.0.0.0:${HTTP_TARGET:-8080}}"
+      QM_QUIC_BIND: "${QM_QUIC_BIND:-0.0.0.0:${QUIC_TARGET:-8443}}"
+      QM_HTTPS_URL: "${QM_HTTPS_URL:-https://${API_NAME:-qm.example.com}${API_SUFFIX:-}}"
+      QM_WT_URL: "${QM_WT_URL:-https://${WT_NAME:-qm.example.com}:${WT_PORT:-8443}/v1/transport}"
+      QM_AUDIENCE: "${QM_AUDIENCE:-qm}"
+      QM_PROXY: "${QM_PROXY:-true}"
+      QM_TRUSTED_CIDRS: "${QM_TRUSTED_CIDRS:-${EDGE_IP:-172.29.47.2}/32}"
+      QM_ORIGINS: "${QM_ORIGINS:-https://play.example.com}"
+      QM_STUN_URLS: "${QM_STUN_URLS:-}"
+      QM_TLS_SOURCE: "${QM_TLS_SOURCE:-pem}"
+      QM_TRAEFIK_ACME_FILE: "${QM_TRAEFIK_ACME_FILE:-}"
+      QM_TRAEFIK_RESOLVER: "${QM_TRAEFIK_RESOLVER:-}"
+      QM_TRAEFIK_DOMAIN: "${QM_TRAEFIK_DOMAIN:-}"
+      QM_TUI_COMPACT: "${QM_TUI_COMPACT:-false}"
+      QM_TLS_CERT_FILE: "${QM_TLS_CERT_FILE:-/run/qm-tls/chain.pem}"
+      QM_TLS_KEY_FILE: "${QM_TLS_KEY_FILE:-/run/qm-tls/tls.key}"
+      QM_GAMES_JSON_FILE: "${QM_GAMES_JSON_FILE:-/run/qm-games/games.json}"
+      QM_LOG_LEVEL: "${QM_LOG_LEVEL:-info}"
+      QM_LOG_FORMAT: "${QM_LOG_FORMAT:-json}"
+      QM_METRICS: "${QM_METRICS:-false}"
+networks:
+  edge:
+    name: "${EDGE_NETWORK:-qm-edge}"
+    external: true

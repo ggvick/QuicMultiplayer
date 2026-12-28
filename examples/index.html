@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>QM / Room test</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #121821;
+      color: #ecf1f8;
+      font: 16px system-ui;
+      max-width: 48rem;
+      padding: 5vh 1rem;
+      margin: auto;
+    }
+    h1 {
+      font-size: 2.4rem;
+      letter-spacing: -0.04em;
+    }
+    button,
+    input,
+    select {
+      border: 1px solid #485564;
+      background: #222d3d;
+      color: inherit;
+      border-radius: 6px;
+      font: inherit;
+      padding: 0.6rem;
+    }
+    button {
+      background: #9af1bc;
+      color: #142320;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:disabled {
+      opacity: 0.45;
+    }
+    #pad {
+      position: relative;
+      height: 42vh;
+      min-height: 200px;
+      touch-action: none;
+      background:
+        radial-gradient(#465266 1px, transparent 1px) 0 0 / 22px 22px,
+        #1d2632;
+      border-radius: 12px;
+      margin: 1rem 0;
+      overflow: hidden;
+    }
+    i {
+      display: grid;
+      place-items: center;
+      color: #121821;
+      background: #ffbd73;
+      font: 700 14px monospace;
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      pointer-events: none;
+    }
+    header,
+    form,
+    footer {
+      display: flex;
+      gap: 0.6rem;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    header {
+      justify-content: space-between;
+    }
+    output {
+      color: #9af1bc;
+      font: 14px monospace;
+    }
+    #pass {
+      width: 10rem;
+    }
+    ol {
+      padding-left: 1.5rem;
+    }
+  </style>
+  <header>
+    <h1>Room test</h1>
+    <output id="status">Offline</output>
+  </header>
+  <form>
+    <select id="mode">
+      <option value="guest">Guest · 2 seats</option>
+      <option value="club">Club · 4 seats</option>
+    </select>
+    <input id="pass" type="password" placeholder="Club pass" hidden /><button id="join">
+      Join
+    </button>
+  </form>
+  <div id="pad" aria-label="Move the pointer to send inputs"></div>
+  <footer>
+    <button id="ping" disabled>Send event</button><button id="drop" disabled>Drop path</button
+    ><button id="resume" disabled>Resume</button><button id="leave" disabled>Leave</button
+    ><output id="stats"></output>
+  </footer>
+  <ol id="events"></ol>
+  <script type="module" src="/demo.js"></script>
+</html>

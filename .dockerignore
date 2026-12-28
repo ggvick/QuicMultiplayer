@@ -1,0 +1,7 @@
+**
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!crates/*/Cargo.toml
+!crates/*/src/**/*.rs
+!crates/qm-server/examples/relay_check.rs

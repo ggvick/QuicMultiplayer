@@ -1,0 +1,38 @@
+name: QM checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: scripts/audit.sh
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: rustup default stable
+      - run: cargo fmt --all -- --check
+      - run: cargo build --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run config -- --check
+      - run: node scripts/local.mjs
+      - run: npx playwright install --with-deps chromium firefox
+      - run: tests/native.sh
+      - run: python3 -m pip install cryptography
+      - run: tests/rotation.sh
+      - run: python3 tests/compose.py
+      - run: docker compose config -q && docker compose -f deploy/portainer.yml config -q
+      - run: docker build -t quicmultiplayer:local .
+      - run: tests/smoke.sh
+      - run: tests/build-driver.sh
+      - run: python3 tests/topologies.py

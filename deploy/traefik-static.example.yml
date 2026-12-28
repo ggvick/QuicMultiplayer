@@ -1,0 +1,24 @@
+# Merge individual keys into the proxy's existing static configuration.
+# Keep other resolvers, providers, entry points and stores intact.
+entryPoints:
+  # Reuse the existing HTTPS listener if present.
+  secure:
+    address: ":10443/tcp"
+    transport:
+      respondingTimeouts:
+        writeTimeout: 60s
+  relay:
+    address: ":18443/udp"
+    udp:
+      timeout: 60s
+certificatesResolvers:
+  qm:
+    acme:
+      email: operator@example.com
+      storage: /data/qm/acme.json
+      dnsChallenge:
+        provider: replace-with-your-dns-provider
+providers:
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true

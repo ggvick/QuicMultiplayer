@@ -1,0 +1,34 @@
+# Traefik dynamic file provider. Environment variables belong to Traefik.
+tls:
+  options:
+    qm-strict:
+      sniStrict: true
+http:
+  routers:
+    qm-api:
+      rule: 'Host(`{{ env "API_NAME" }}`)'
+      entryPoints: ['{{ env "HTTPS_ENTRY" }}']
+      service: qm-api
+      tls:
+        options: qm-strict
+        certResolver: '{{ env "RESOLVER" }}'
+        domains:
+          - main: '{{ env "API_NAME" }}'
+            {{ if ne (env "WT_NAME") (env "API_NAME") }}
+            sans: ['{{ env "WT_NAME" }}']
+            {{ end }}
+  services:
+    qm-api:
+      loadBalancer:
+        servers:
+          - url: 'http://{{ env "BACKEND_HOST" }}:{{ env "HTTP_TARGET" }}'
+udp:
+  routers:
+    qm-relay:
+      entryPoints: ['{{ env "UDP_ENTRY" }}']
+      service: qm-relay
+  services:
+    qm-relay:
+      loadBalancer:
+        servers:
+          - address: '{{ env "BACKEND_HOST" }}:{{ env "QUIC_TARGET" }}'

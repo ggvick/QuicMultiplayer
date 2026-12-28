@@ -1,0 +1,50 @@
+# Optional new, isolated Traefik instance. For an existing proxy merge
+# traefik-static.example.yml instead. No Docker provider or socket required.
+services:
+  edge:
+    image: "${EDGE_IMAGE:-traefik:v3.7.15}"
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: "${EDGE_CPUS:-2}"
+    mem_limit: "${EDGE_MEMORY:-256m}"
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      edge:
+        ipv4_address: "${EDGE_IP:-172.29.47.2}"
+    ports:
+      - "${EDGE_TCP_HOST:-127.0.0.1}:${EDGE_TCP_PORT:-443}:${EDGE_TCP_TARGET:-10443}/tcp"
+      - "${EDGE_UDP_HOST:-127.0.0.1}:${EDGE_UDP_PORT:-8443}:${EDGE_UDP_TARGET:-18443}/udp"
+    volumes:
+      - "${STORE_HOST_DIR:-/srv/qm/acme}:${EDGE_STORE_DIR:-/data/qm}:rw"
+      - "${ROUTES_FILE:-./traefik-routes.yml}:/etc/traefik/dynamic/qm.yml:ro"
+    environment:
+      API_NAME: "${API_NAME:-qm.example.com}"
+      WT_NAME: "${WT_NAME:-qm.example.com}"
+      HTTPS_ENTRY: "${HTTPS_ENTRY:-secure}"
+      UDP_ENTRY: "${UDP_ENTRY:-relay}"
+      RESOLVER: "${RESOLVER:-qm}"
+      BACKEND_HOST: "${BACKEND_HOST:-qm-backend}"
+      HTTP_TARGET: "${HTTP_TARGET:-8080}"
+      QUIC_TARGET: "${QUIC_TARGET:-8443}"
+    # Inject DNS provider variables into this service only.
+    command:
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--entrypoints.${HTTPS_ENTRY:-secure}.address=:${EDGE_TCP_TARGET:-10443}/tcp"
+      - "--entrypoints.${HTTPS_ENTRY:-secure}.transport.respondingtimeouts.writetimeout=${EDGE_WRITE_TIMEOUT:-60s}"
+      - "--entrypoints.${UDP_ENTRY:-relay}.address=:${EDGE_UDP_TARGET:-18443}/udp"
+      - "--entrypoints.${UDP_ENTRY:-relay}.udp.timeout=${UDP_TIMEOUT:-60s}"
+      - "--certificatesresolvers.${RESOLVER:-qm}.acme.email=${ACME_EMAIL:?set operator email}"
+      - "--certificatesresolvers.${RESOLVER:-qm}.acme.storage=${EDGE_STORE_DIR:-/data/qm}/${STORE_NAME:-acme.json}"
+      - "--certificatesresolvers.${RESOLVER:-qm}.acme.dnschallenge.provider=${DNS_PROVIDER:?choose DNS provider}"
+networks:
+  edge:
+    name: "${EDGE_NETWORK:-qm-edge}"
+    external: true
