@@ -1,6 +1,6 @@
 # QuicMultiplayer 0.1
 
-QM is one Rust process for private, short-lived multiplayer rooms. Developers decide who may join on their own backend. A browser needs only a one-use seat grant. No accounts, database or room volume are required. **Restarting QM ends all managed sessions.**
+QM is one Rust process for private, short-lived multiplayer rooms. It makes online game matchmaking easy for developers. Developers decide who may join on their own backend. A browser needs only a one-use seat grant. No accounts, database or room volume are required.
 
 | Component | Responsibility |
 | --- | --- |
