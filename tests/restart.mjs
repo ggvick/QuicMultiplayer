@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 const url = 'https://localhost:18443',
   origin = 'https://localhost:9443'
 const post = (route, data) =>
-  fetch(url + '/v1/' + route, {
+  fetch(url + '/v2/' + route, {
     method: 'POST',
     headers: { origin, 'content-type': 'application/json' },
     body: JSON.stringify(data),
@@ -23,7 +23,7 @@ async function withBoot(check) {
   try {
     for (let i = 0; i < 40; i++) {
       assert.equal(child.exitCode, null)
-      const info = await fetch(url + '/v1/info')
+      const info = await fetch(url + '/v2/info')
         .then((r) => r.json())
         .catch(() => null)
       if (info) return await check(info.boot)
@@ -47,10 +47,33 @@ const { before, session } = await withBoot(async (before) => {
     privatePem: readFileSync('.local/dev/guest-a.pem', 'utf8'),
   })
   const { room } = await api.createRoom(2)
-  const { invite } = await api.invite(room, 0)
-  const claim = await api.joinRoom(room, 0, invite, origin)
-  const { session } = await (await post('sessions', claim)).json()
-  assert.ok(session)
+  const sessions = await Promise.all(
+    [0, 1].map(async (seat) => {
+      const { invite } = await api.invite(room, seat)
+      const claim = await api.joinRoom(room, seat, invite, origin)
+      const { session } = await (await post('sessions', claim)).json()
+      assert.ok(session)
+      return session
+    }),
+  )
+  const [session] = sessions
+  for (const [seat, sender] of sessions.entries()) {
+    const { generation, transport_generation } = await (
+      await post('exchange', { session: sender })
+    ).json()
+    assert.ok(
+      (
+        await post('exchange', {
+          session: sender,
+          generation,
+          transport_generation,
+          input: { seq: 1, data: seat },
+        })
+      ).ok,
+    )
+    const { inputs } = await (await post('exchange', { session: sessions[1 - seat] })).json()
+    assert.equal(inputs[0].input.data, seat)
+  }
   return { before, session }
 })
 await withBoot(async (boot) => {

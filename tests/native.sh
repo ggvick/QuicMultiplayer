@@ -34,10 +34,22 @@ kill -TERM "$service"
 wait "$service"
 service=""
 if [[ "${BROWSERS:-1}" == 1 ]]; then
+  # Reuse the disposable registry with alternate policies in a separate
+  # process. No changes to the files being watched by the demo or QM.
+  export QM_GAMES_JSON
+  QM_GAMES_JSON=$(node -e 'const games=require("./.local/dev/games.json"); for(const g of games)g.policy=g.id==="guest"?"relay_first":"https"; console.log(JSON.stringify(games))')
+  unset QM_GAMES_JSON_FILE
+  start
+  node tests/browser.mjs policies
+  kill -TERM "$service"
+  wait "$service"
+  service=""
+  unset QM_GAMES_JSON
+  source scripts/env.sh
   kill "$demo"
   wait "$demo" || true
   export DEMO_WT=https://127.0.0.1:18444
-  export QM_WT_URL="$DEMO_WT/v1/transport" QM_TRANSITION_MS=2500
+  export QM_WT_URL="$DEMO_WT/v2/transport" QM_TRANSITION_MS=2500
   start
   node examples/demo.mjs &
   demo=$!
@@ -51,7 +63,7 @@ export QM_PROXY=true QM_TRUSTED_CIDRS=127.0.0.1/32
 start
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict'
-const url='http://127.0.0.1:8443/v1/info'
+const url='http://127.0.0.1:8443/v2/info'
 const headers={'x-forwarded-for':'192.0.2.1','x-forwarded-proto':'https'}
 assert.equal((await fetch(url)).status,403)
 assert.equal((await fetch(url,{headers})).status,200)

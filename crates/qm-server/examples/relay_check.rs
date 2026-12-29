@@ -2,10 +2,8 @@
 use anyhow::{Result, ensure};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use serde_json::{Value, json};
-use std::{
-    io::{self, BufRead},
-    time::Duration,
-};
+use std::time::Duration;
+use tokio::io::AsyncBufReadExt;
 use wtransport::{ClientConfig, Connection, Endpoint, endpoint::ConnectOptions};
 
 #[derive(Debug)]
@@ -70,29 +68,58 @@ async fn connect() -> Result<()> {
         return Ok(());
     }
     let b = endpoint.connect(request()).await?;
-    let mut lines = io::stdin().lock().lines();
-    let input: Value = serde_json::from_str(&lines.next().unwrap()?)?;
+    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    let input: Value = serde_json::from_str(&lines.next_line().await?.unwrap())?;
     let generation = &input["generation"];
-    auth(&a, input["a"].as_str().unwrap()).await?;
-    auth(&b, input["b"].as_str().unwrap()).await?;
-    for (source, peer, nonce) in [(&a, &b, "alpha"), (&b, &a, "beta")] {
-        source.send_datagram(serde_json::to_vec(
-            &json!({"kind":"probe","nonce":nonce,"generation":generation}),
-        )?)?;
-        ensure!(receive(peer).await?["nonce"] == nonce);
-        peer.send_datagram(serde_json::to_vec(
-            &json!({"kind":"echo","nonce":nonce,"generation":generation}),
-        )?)?;
-        ensure!(receive(source).await?["kind"] == "echo");
+    let peers = [&a, &b];
+    let mut proofs = Vec::new();
+    for (i, c) in peers.iter().enumerate() {
+        auth(c, input["tickets"][i].as_str().unwrap()).await?;
+        let nonce = qm_core::random_id();
+        c.send_datagram(serde_json::to_vec(&json!({
+            "kind":"probe","nonce":nonce,"generation":generation,
+            "transport_generation":input["transports"][i]
+        }))?)?;
+        let response = receive(c).await?;
+        ensure!(response["kind"] == "echo" && response["nonce"] == nonce);
+        proofs.push(response["challenge"].clone());
     }
-    println!("probed");
-    for (i, line) in lines.enumerate() {
-        let generation = line?.parse::<u64>()?;
-        a.send_datagram(serde_json::to_vec(
-            &json!({"kind":"input","input":{"seq":i+1,"data":i},"generation":generation}),
-        )?)?;
-        ensure!(receive(&b).await?["input"]["seq"] == i + 1);
-        println!("delivered");
+    // Private pipe back to the HTTPS client. Never log this response.
+    println!("{}", json!(proofs));
+    let mut seq = 0;
+    let mut transports = Value::Null;
+    loop {
+        tokio::select! {
+            line = lines.next_line() => {
+                let Some(line) = line? else { break };
+                transports=serde_json::from_str(&line)?;
+                seq+=1;
+                for (i,c) in peers.iter().enumerate() {
+                    c.send_datagram(serde_json::to_vec(&json!({
+                        "kind":"input","input":{"seq":seq,"data":i},"generation":generation,
+                        "transport_generation":transports[i]
+                    }))?)?;
+                    let data=receive(peers[1-i]).await?;
+                    ensure!(data["from"]==i && data["input"]["seq"]==seq && data["input"]["data"]==i);
+                }
+                println!("delivered");
+            }
+            _ = tokio::time::sleep(Duration::from_millis(750)), if !transports.is_null() => {
+                for (i,c) in peers.iter().enumerate() {
+                    let nonce=qm_core::random_id();
+                    c.send_datagram(serde_json::to_vec(&json!({
+                        "kind":"probe","nonce":nonce,"generation":generation,
+                        "transport_generation":transports[i]
+                    }))?)?;
+                    let response=receive(c).await?;
+                    ensure!(response["nonce"]==nonce);
+                    c.send_datagram(serde_json::to_vec(&json!({
+                        "kind":"echo","challenge":response["challenge"],"generation":generation,
+                        "transport_generation":transports[i]
+                    }))?)?;
+                }
+            }
+        }
     }
     Ok(())
 }

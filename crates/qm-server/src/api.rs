@@ -72,6 +72,7 @@ async fn dispatch(
     ip: IpAddr,
     origin: &str,
     game: &mut String,
+    session: &mut Option<String>,
 ) -> Result<Value> {
     let c = &app.c;
     let (parts, body) = request.into_parts();
@@ -84,9 +85,15 @@ async fn dispatch(
     let route = parts.uri.path();
     app.state().core.source(ip, 0, now())?;
     if parts.method == Method::OPTIONS {
+        if !matches!(
+            route,
+            "/v2/info" | "/v2/commands" | "/v2/sessions" | "/v2/resume" | "/v2/exchange"
+        ) {
+            return Err(Invalid);
+        }
         return Ok(json!({}));
     }
-    if parts.method == Method::GET && route == "/v1/info" {
+    if parts.method == Method::GET && route == "/v2/info" {
         return Ok(json!(c.info));
     }
     if parts.method != Method::POST
@@ -103,7 +110,7 @@ async fn dispatch(
     .map_err(|_| TooLarge)?;
     let t = now();
     app.state().core.ingress(bytes.len(), t)?;
-    if route == "/v1/commands" {
+    if route == "/v2/commands" {
         let signed: Signed = parse(&bytes)?;
         let (claims, revision) = verify(app, &signed.token)?;
         *game = claims.iss.clone();
@@ -119,30 +126,37 @@ async fn dispatch(
         Ok(())
     };
     match route {
-        "/v1/sessions" => {
+        "/v2/sessions" => {
             let a: Claim = parse(&bytes)?;
             let mut state = app.state();
             charge(&mut state.core, Bearer::Grant(&a.grant))?;
             Ok(json!(state.core.claim(&a.grant, origin, t)?))
         }
-        "/v1/resume" => {
+        "/v2/resume" => {
             let a: Resume = parse(&bytes)?;
             let mut state = app.state();
             charge(&mut state.core, Bearer::Resume(&a.resume))?;
             Ok(json!(state.core.resume(&a.resume, origin, t)?))
         }
-        "/v1/exchange" => {
+        "/v2/exchange" => {
             let x: Exchange = parse(&bytes)?;
             let retry = Exchange {
                 session: x.session.clone(),
                 generation: x.generation,
+                transport_generation: x.transport_generation,
                 ack: x.ack,
                 ..Default::default()
             };
             let mut reply = {
                 let mut state = app.state();
                 charge(&mut state.core, Bearer::Session(&x.session))?;
-                state.core.exchange(x, origin, t)?
+                *session = Some(x.session.clone());
+                state.core.traffic(&x.session, bytes.len(), false);
+                let reply = state.core.exchange(x, origin, t)?;
+                if let Reply::Data(_, sends) = &reply {
+                    transport::send(&mut state, game, sends, t);
+                }
+                reply
             };
             if let Reply::Wait(mut changed, _permit) = reply {
                 tokio::select! {
@@ -153,7 +167,7 @@ async fn dispatch(
                 reply = app.state().core.exchange(retry, origin, now())?;
             }
             match reply {
-                Reply::Data(s) => Ok(json!(s)),
+                Reply::Data(s, _) => Ok(json!(s)),
                 Reply::Left => Ok(json!({"ok":true})),
                 Reply::Wait(..) => Err(Unavailable),
             }
@@ -173,7 +187,8 @@ pub async fn api(
     let origin = field(request.headers(), "origin")
         .unwrap_or_default()
         .to_owned();
-    let result = dispatch(&app, request, ip, &origin, &mut game).await;
+    let mut session = None;
+    let result = dispatch(&app, request, ip, &origin, &mut game, &mut session).await;
     let (status, body) = match result {
         Ok(body) => (StatusCode::OK, body),
         Err(e) => {
@@ -192,7 +207,11 @@ pub async fn api(
         app.state().live.errors += 1;
     }
     let bytes = body.to_string();
-    let mut response = if app.state().core.outbound(&game, bytes.len(), now()).is_ok() {
+    let mut state = app.state();
+    let mut response = if state.core.outbound(&game, bytes.len(), now()).is_ok() {
+        if let Some(token) = session {
+            state.core.traffic(&token, bytes.len(), true);
+        }
         (
             status,
             [(header::CONTENT_TYPE, "application/json")],
@@ -200,9 +219,10 @@ pub async fn api(
         )
             .into_response()
     } else {
-        app.state().live.drops += 1;
+        state.live.drops += 1;
         StatusCode::TOO_MANY_REQUESTS.into_response()
     };
+    drop(state);
     let h = response.headers_mut();
     h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     h.insert(header::VARY, "Origin".parse().unwrap());

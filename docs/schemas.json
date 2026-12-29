@@ -335,11 +335,17 @@
           },
           "nonce": {
             "type": "string"
+          },
+          "transport_generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "kind",
           "generation",
+          "transport_generation",
           "nonce"
         ],
         "type": "object"
@@ -347,6 +353,9 @@
       {
         "additionalProperties": false,
         "properties": {
+          "challenge": {
+            "type": "string"
+          },
           "generation": {
             "format": "uint64",
             "minimum": 0,
@@ -356,14 +365,17 @@
             "const": "echo",
             "type": "string"
           },
-          "nonce": {
-            "type": "string"
+          "transport_generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "kind",
           "generation",
-          "nonce"
+          "transport_generation",
+          "challenge"
         ],
         "type": "object"
       },
@@ -381,11 +393,17 @@
           "kind": {
             "const": "input",
             "type": "string"
+          },
+          "transport_generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "kind",
           "generation",
+          "transport_generation",
           "input"
         ],
         "type": "object"
@@ -416,40 +434,8 @@
     "oneOf": [
       {
         "properties": {
-          "from": {
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "generation": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "kind": {
-            "const": "probe",
+          "challenge": {
             "type": "string"
-          },
-          "nonce": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "generation",
-          "nonce",
-          "from"
-        ],
-        "type": "object"
-      },
-      {
-        "properties": {
-          "from": {
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0,
-            "type": "integer"
           },
           "generation": {
             "format": "uint64",
@@ -462,13 +448,19 @@
           },
           "nonce": {
             "type": "string"
+          },
+          "transport_generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "kind",
           "generation",
+          "transport_generation",
           "nonce",
-          "from"
+          "challenge"
         ],
         "type": "object"
       },
@@ -494,11 +486,17 @@
           },
           "member": {
             "type": "string"
+          },
+          "transport_generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "kind",
           "generation",
+          "transport_generation",
           "input",
           "from",
           "member"
@@ -544,6 +542,20 @@
         ],
         "type": "object"
       },
+      "Failure": {
+        "description": "Only fixed codes may reach the private dashboard.",
+        "enum": [
+          "unsupported",
+          "handshake",
+          "datagram_setup",
+          "probe_timeout",
+          "heartbeat_timeout",
+          "relay_closed",
+          "direct_failed",
+          "direct_closed"
+        ],
+        "type": "string"
+      },
       "Input": {
         "additionalProperties": false,
         "properties": {
@@ -567,6 +579,44 @@
           "quic"
         ],
         "type": "string"
+      },
+      "Sample": {
+        "additionalProperties": false,
+        "properties": {
+          "lost": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "peer_rx_bytes": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "peer_tx_bytes": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rtt_ms": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sent": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rtt_ms",
+          "sent",
+          "lost"
+        ],
+        "type": "object"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -584,6 +634,17 @@
           "$ref": "#/$defs/Event"
         },
         "type": "array"
+      },
+      "failure": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Failure"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       },
       "generation": {
         "default": 0,
@@ -606,10 +667,28 @@
         "default": false,
         "type": "boolean"
       },
+      "proof": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "ready": {
         "anyOf": [
           {
             "$ref": "#/$defs/Path"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "sample": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Sample"
           },
           {
             "type": "null"
@@ -627,6 +706,12 @@
       "ticket": {
         "default": false,
         "type": "boolean"
+      },
+      "transport_generation": {
+        "default": 0,
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
       },
       "wait": {
         "default": false,
@@ -711,6 +796,11 @@
         "minimum": 0,
         "type": "integer"
       },
+      "relay_retry_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
       "request_bytes": {
         "format": "uint64",
         "minimum": 0,
@@ -731,6 +821,7 @@
         "type": "string"
       },
       "version": {
+        "const": 2,
         "format": "uint8",
         "maximum": 255,
         "minimum": 0,
@@ -739,6 +830,7 @@
     },
     "required": [
       "version",
+      "relay_retry_ms",
       "boot",
       "audience",
       "https",
@@ -945,6 +1037,9 @@
         "minimum": 0,
         "type": "integer"
       },
+      "direct_allowed": {
+        "type": "boolean"
+      },
       "events": {
         "items": {
           "$ref": "#/$defs/Delivery"
@@ -991,11 +1086,18 @@
           "string",
           "null"
         ]
+      },
+      "transport_generation": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
       }
     },
     "required": [
       "generation",
       "path",
+      "transport_generation",
+      "direct_allowed",
       "members",
       "sources",
       "events",

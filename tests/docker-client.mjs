@@ -12,7 +12,7 @@ for (let i = 0; i < 40; i++) {
   try {
     execFileSync(
       'node',
-      ['-e', "fetch(process.env.TEST_URL+'/v1/info').then(r=>process.exit(r.ok?0:1))"],
+      ['-e', "fetch(process.env.TEST_URL+'/v2/info').then(r=>process.exit(r.ok?0:1))"],
       { stdio: 'ignore' },
     )
     break

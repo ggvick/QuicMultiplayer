@@ -172,7 +172,7 @@ def test(mode, alternate):
     profile = "http://" + backend + ":" + str(http)
     url = "https://" + domain + (":" + str(api) if api != 443 else "")
     wt_host = "transport.different.test" if full and alternate else domain
-    wt = "https://" + wt_host + ":" + str(udp) + "/v1/transport"
+    wt = "https://" + wt_host + ":" + str(udp) + "/v2/transport"
     ca = Authority()
     root = ca.cert.public_bytes(PEM)
     leaf, key = ca.leaf([domain])

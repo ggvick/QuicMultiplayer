@@ -1,8 +1,9 @@
-//! QM v1. The URL namespace and JOSE type select this version.
+//! QM protocol v2. The URL namespace selects the control and relay protocol.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub const VERSION: u8 = 2;
 pub const TYPE: &str = "qm-command+jwt";
 pub const MAX_SEQ: u64 = 9_007_199_254_740_991;
 pub fn newer(seq: u64, last: u64) -> bool {
@@ -121,6 +122,8 @@ pub struct Frame {
 pub struct Snapshot {
     pub generation: u64,
     pub path: Path,
+    pub transport_generation: u64,
+    pub direct_allowed: bool,
     pub members: Vec<u16>,
     pub sources: std::collections::HashMap<u16, u64>,
     pub events: Vec<Delivery>,
@@ -132,7 +135,9 @@ pub struct Snapshot {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Info {
+    #[schemars(extend("const" = VERSION))]
     pub version: u8,
+    pub relay_retry_ms: u64,
     pub boot: String,
     pub audience: String,
     pub https: String,
@@ -187,6 +192,32 @@ pub enum Receipt {
     Done { ok: bool },
 }
 
+/// Only fixed codes may reach the private dashboard.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Failure {
+    Unsupported,
+    Handshake,
+    DatagramSetup,
+    ProbeTimeout,
+    HeartbeatTimeout,
+    RelayClosed,
+    DirectFailed,
+    DirectClosed,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Sample {
+    pub rtt_ms: u32,
+    pub sent: u32,
+    pub lost: u32,
+    #[serde(default)]
+    pub peer_rx_bytes: u64,
+    #[serde(default)]
+    pub peer_tx_bytes: u64,
+}
+
 #[derive(Default, Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Exchange {
@@ -198,31 +229,44 @@ pub struct Exchange {
     pub input: Option<Input>,
     pub signal: Option<Value>,
     pub ready: Option<Path>,
+    pub transport_generation: u64,
+    pub proof: Option<String>,
+    pub failure: Option<Failure>,
+    pub sample: Option<Sample>,
     pub ticket: bool,
     pub leave: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Datagram {
-    Probe { generation: u64, nonce: String },
-    Echo { generation: u64, nonce: String },
-    Input { generation: u64, input: Input },
-}
-#[derive(Serialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Downlink {
     Probe {
         generation: u64,
+        transport_generation: u64,
         nonce: String,
-        from: u16,
     },
     Echo {
         generation: u64,
-        nonce: String,
-        from: u16,
+        transport_generation: u64,
+        challenge: String,
     },
     Input {
         generation: u64,
+        transport_generation: u64,
+        input: Input,
+    },
+}
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Downlink {
+    Echo {
+        generation: u64,
+        transport_generation: u64,
+        nonce: String,
+        challenge: String,
+    },
+    Input {
+        generation: u64,
+        transport_generation: u64,
         input: Input,
         from: u16,
         member: String,
@@ -253,5 +297,21 @@ fn shared_vectors() {
         serde_json::from_str(include_str!("../vectors.json")).unwrap();
     for (seq, last, result) in vectors {
         assert_eq!(newer(seq, last), result);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn v2_schema_requires_per_seat_routing_state() {
+    let schema = schemas();
+    assert_eq!(schema["Info"]["properties"]["version"]["const"], VERSION);
+    let required = schema["Snapshot"]["required"].as_array().unwrap();
+    for field in [
+        "generation",
+        "transport_generation",
+        "direct_allowed",
+        "path",
+    ] {
+        assert!(required.iter().any(|v| v == field));
     }
 }

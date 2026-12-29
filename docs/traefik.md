@@ -9,9 +9,9 @@ All names, networks, addresses, ports and paths below are replaceable examples. 
 | Public endpoint | Example Traefik host → listener | Private bridge target |
 | --- | --- | --- |
 | `https://qm.example.com` | TCP 443 → 10443 | `http://qm-backend:8080` |
-| `https://qm.example.com:8443/v1/transport` | UDP 8443 → 18443 | `qm-backend:8443` over UDP |
+| `https://qm.example.com:8443/v2/transport` | UDP 8443 → 18443 | `qm-backend:8443` over UDP |
 
-Use an A record and an AAAA record only where IPv6 also works. Bypass HTTP-only DNS proxying. Use an available UDP socket. TCP 443 and UDP 443 can coexist when UDP 443 is free. An existing HTTP/3 listener already using UDP 443 requires another UDP address or port. UDP routing is by entry point and session. It cannot choose an upstream by HTTP path or hostname. Keep the UDP session timeout comfortably above heartbeat and probe gaps. Use `QM_WT_URL=https://qm.example.com/v1/transport` for public port 443, omitting the default port.
+Use an A record and an AAAA record only where IPv6 also works. Bypass HTTP-only DNS proxying. Use an available UDP socket. TCP 443 and UDP 443 can coexist when UDP 443 is free. An existing HTTP/3 listener already using UDP 443 requires another UDP address or port. UDP routing is by entry point and session. It cannot choose an upstream by HTTP path or hostname. Keep the UDP session timeout comfortably above heartbeat and probe gaps. Use `QM_WT_URL=https://qm.example.com/v2/transport` for public port 443, omitting the default port.
 
 Keep the plaintext HTTP listener private. Only allow the actual proxy address in `QM_TRUSTED_CIDRS`. Strip untrusted incoming forwarding headers. Supply exactly one client IP in `X-Forwarded-For` and `X-Forwarded-Proto: https`. Preserve `Origin`, disable early data and caching, and allow more than `QM_POLL_MS + QM_HANDSHAKE_MS` for responses. Leave enough margin for upstream and network latency. The UDP service forwards encrypted QUIC packets unchanged. QM sees the proxy IP for those packets. Size `QM_SOURCE_RPS` and `QM_BURST` for aggregate relay traffic and retain per-game and global quotas. Keep one backend per set of rooms.
 
@@ -84,7 +84,7 @@ QM_TRUSTED_CIDRS=172.29.47.2/32
 QM_HTTP_BIND=0.0.0.0:8080
 QM_QUIC_BIND=0.0.0.0:8443
 QM_HTTPS_URL=https://qm.example.com
-QM_WT_URL=https://qm.example.com:8443/v1/transport
+QM_WT_URL=https://qm.example.com:8443/v2/transport
 QM_ORIGINS=https://play.example.com
 QM_GAMES_JSON_FILE=/run/qm-games/games.json
 QM_TLS_SOURCE=traefik_acme
@@ -94,7 +94,7 @@ QM_TRAEFIK_DOMAIN=qm.example.com
 QM_TLS_RELOAD_INTERVAL_S=30
 ```
 
-Compose and Portainer use the following **interpolation** variables. The manifest maps only supported `QM_*` settings into the QM process. An explicit process setting overrides its interpolated default. For example, setting `QM_HTTP_BIND` requires updating `HTTP_TARGET` to match. Avoid importing the default process example when changing interpolation variables. It would pin the original addresses. The manifests accept file paths only for the registry and TLS material. An empty file setting falls back to the stack default. For PEM choose a stack without the ACME mount. No listener setting defines a public URL. The SDK discovers the advertised transport endpoint from `/v1/info`.
+Compose and Portainer use the following **interpolation** variables. The manifest maps only supported `QM_*` settings into the QM process. An explicit process setting overrides its interpolated default. For example, setting `QM_HTTP_BIND` requires updating `HTTP_TARGET` to match. Avoid importing the default process example when changing interpolation variables. It would pin the original addresses. The manifests accept file paths only for the registry and TLS material. An empty file setting falls back to the stack default. For PEM choose a stack without the ACME mount. No listener setting defines a public URL. The SDK discovers the advertised transport endpoint from `/v2/info`.
 
 | Stack variable | Default | Type and constraint |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ READER_DIR=/input
 STORE_NAME=renewals.json
 ```
 
-These advertise `https://different.test:12443` and `https://different.test:16443/v1/transport`. For split mode set `QUIC_PORT=16443` and choose `QUIC_HOST` on the QM host. For standalone also set `HTTP_PORT=12443`, `HTTP_HOST`, both `QM_*_BIND` settings and both public URLs explicitly.
+These advertise `https://different.test:12443` and `https://different.test:16443/v2/transport`. For split mode set `QUIC_PORT=16443` and choose `QUIC_HOST` on the QM host. For standalone also set `HTTP_PORT=12443`, `HTTP_HOST`, both `QM_*_BIND` settings and both public URLs explicitly.
 
 ## Store contract
 

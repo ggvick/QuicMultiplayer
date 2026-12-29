@@ -12,7 +12,7 @@ async fn datagrams_cross_two_real_connections() {
                 .build(),
         )
         .unwrap();
-        let url = format!("https://{}/v1/transport", server.local_addr().unwrap());
+        let url = format!("https://{}/v2/transport", server.local_addr().unwrap());
         let client = Endpoint::client(
             ClientConfig::builder()
                 .with_bind_default()

@@ -11,6 +11,19 @@ const draw = (seat, data) => {
   el('pad').append(dot)
 }
 let client
+const stats = (path, ms) => {
+  const latency = ms === undefined ? '' : ' · ' + Math.round(ms) + ' ms'
+  el('stats').textContent =
+    'Seat ' +
+    (client.seat + 1) +
+    ' · ' +
+    path +
+    ' · membership ' +
+    client.membershipGeneration +
+    ' · transport ' +
+    client.pathGeneration +
+    latency
+}
 el('mode').onchange = () => (el('pass').hidden = el('mode').value !== 'club')
 document.querySelector('form').onsubmit = async (e) => {
   e.preventDefault()
@@ -30,12 +43,10 @@ document.querySelector('form').onsubmit = async (e) => {
       onStatus: (s) => (el('status').textContent = s),
       onPath: (path) => {
         el('drop').disabled = path === 'https'
-        el('stats').textContent = 'Seat ' + (client.seat + 1) + ' · ' + path
+        stats(path)
       },
       onLatency: (ms, path) => {
-        if (path === client.activePath)
-          el('stats').textContent =
-            'Seat ' + (client.seat + 1) + ' · ' + path + ' · ' + Math.round(ms) + ' ms'
+        if (path === client.activePath) stats(path, ms)
       },
       onEvent: (from, data, cursor) => {
         const li = document.createElement('li')
@@ -46,7 +57,7 @@ document.querySelector('form').onsubmit = async (e) => {
       onInput: draw,
     })
     await client.connect(grant)
-    for (const id of ['ping', 'leave', 'resume']) el(id).disabled = false
+    for (const id of ['ping', 'leave', 'resume', 'quic']) el(id).disabled = false
   } catch (e) {
     el('status').textContent = e.message
     el('join').disabled = false
@@ -61,6 +72,7 @@ el('pad').onpointermove = (e) => {
   draw(client.seat, pos)
   client.sendInput(pos)
 }
+el('quic').onchange = () => client.setQuicEnabled(el('quic').checked)
 el('ping').onclick = () => client.sendEvent('Ping')
 el('leave').onclick = () => client.disconnect().finally(() => location.reload())
 el('resume').onclick = () => client.resume().catch((e) => (el('status').textContent = e.message))

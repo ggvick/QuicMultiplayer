@@ -4,11 +4,13 @@ QM is one Rust process for private, short-lived multiplayer rooms. Developers de
 
 | Component | Responsibility |
 | --- | --- |
-| [qm-core](crates/qm-core/src/lib.rs) | Room transactions, quotas, grants, replay protection and transport votes |
-| [qm-protocol](crates/qm-protocol/src/lib.rs) | v1 messages, error codes, schemas and sequence vectors |
+| [qm-core](crates/qm-core/src/lib.rs) | Room transactions, quotas, grants, replay protection and per-seat routing |
+| [qm-protocol](crates/qm-protocol/src/lib.rs) | v2 control and relay messages, error codes, schemas and sequence vectors |
 | [qm-server](crates/qm-server/src/main.rs) | Axum API, rustls TLS, wtransport HTTP/3, configuration and lifecycle |
 | [@qm/server](sdk/server/src/index.ts) | Node-only ES256 signing SDK |
 | [@qm/browser](sdk/browser/src/index.ts) | Dependency-free browser module, path negotiation, input and event delivery |
+
+Each player can use QUIC or HTTPS in the same room. QM forwards gameplay inputs over the recipient's selected relay. Two-player WebRTC still requires both peers. Reliable events and session control stay on HTTPS. **QM requires protocol v2 for both SDKs.** See [game client migration](docs/protocol.md#game-client-migration) before upgrading.
 
 ## Before deploying
 
@@ -37,9 +39,9 @@ In a second terminal run the example backend.
 NODE_EXTRA_CA_CERTS="$PWD/.local/dev/chain.pem" npm run demo
 ```
 
-Open [the local demo](https://localhost:9443) in two windows. For this disposable certificate only, visit [API info](https://localhost:8443/v1/info) and the demo in each profile and accept the local certificate if the browser allows it. The demo also pins the local QUIC certificate. For unattended checks use the browser suite below. For devices use [the trusted HTTPS procedure](docs/testing.md).
+Open [the local demo](https://localhost:9443) in two windows. For this disposable certificate only, visit [API info](https://localhost:8443/v2/info) and the demo in each profile and accept the local certificate if the browser allows it. The demo also pins the local QUIC certificate. For unattended checks use the browser suite below. For devices use [the trusted HTTPS procedure](docs/testing.md).
 
-* Choose Guest in both windows. Move the pointer and send events. Drop path closes the actual fast transport. Observe direct → HTTPS → QUIC, then drop QUIC to stay on HTTPS.
+* Choose Guest in both windows. Move the pointer and send events. Drop path closes the actual fast transport. Dropping direct returns both players to relay negotiation. Dropping QUIC affects only that player and triggers an automatic retry. Uncheck **Allow QUIC** in one window to keep that player on HTTPS during relay play.
 * Choose Club in four windows and enter the pass from `.local/dev/pass` privately. This game requires a shared demo pass and never negotiates peer addresses. Each group of four admissions uses a new room. Restart the demo backend to reset a partial group.
 
 ## Local image
@@ -88,7 +90,7 @@ const {grant} = await service.joinRoom(room, 0, invite, 'https://play.example')
 import { QMClient } from '@qm/browser'
 
 const client = new QMClient(url, {
-  onPath: (path, generation) => displayPath(path, generation),
+  onPath: (path, membership, transport) => displayPath(path, membership, transport),
   onLatency: (ms, path) => displaySample(path, ms),
   onStatus: state => displayStatus(state),
   onInput: (seat, data, sequence) => applyInput(seat, data, sequence),
@@ -97,6 +99,9 @@ const client = new QMClient(url, {
 await client.connect(grant)
 client.sendInput({x: 7, y: 3})
 client.sendEvent({ready: true})
+// Optional access to the relay preference during a match
+// client.setQuicEnabled(false)
+// client.setQuicEnabled(true)
 // During reconnect grace, await client.resume() to rotate credentials.
 // On explicit departure, await client.disconnect().
 ```

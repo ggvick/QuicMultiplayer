@@ -153,28 +153,46 @@ fn draw(out: &mut impl Write, v: &Value, ui: &mut View) -> Result<()> {
             } else {
                 let title = format!("{} #{}", display(&r["game"]), display(&r["room_ref"]));
                 line(format!(
-                    "{title}   {}/{} seats   {}   {}   resumes {}",
+                    "{title}   {}/{} seats   membership {}   {}   resumes {}",
                     r["occupied"],
                     r["capacity"],
-                    display(&r["path"]),
+                    display(&r["generation"]),
                     display(&r["reason"]),
                     r["reconnects"]
                 ));
-                if !compact {
-                    for link in r["server_quic"].as_array().into_iter().flatten() {
+                for player in r["players"].as_array().into_iter().flatten() {
+                    let m = &player["traffic"];
+                    let seat = format!("{title} seat {}", player["seat"]);
+                    line(format!(
+                        "  {seat}   {} g{}   {}   RTT {} ms   lost {}/{} {}",
+                        display(&player["path"]),
+                        player["transport_generation"],
+                        display(&player["health"]),
+                        display(&player["rtt_ms"]),
+                        display(&player["lost"]),
+                        display(&player["sent"]),
+                        display(&player["measurement"])
+                    ));
+                    line(format!(
+                        "  {seat}   QM RX {} B / {} msgs   TX {} B / {} msgs   last failure {}",
+                        m["rx_bytes"],
+                        m["rx_messages"],
+                        m["tx_bytes"],
+                        m["tx_messages"],
+                        display(&player["last_failure"])
+                    ));
+                    if player["path"] == "direct" {
                         line(format!(
-                            "  {title} seat {}   server QUIC {} ms   lost {}/{} packets",
-                            link["seat"],
-                            link["rtt_ms"],
-                            link["lost_packets"],
-                            link["sent_packets"]
+                            "  {seat}   RTC client RX {} B   TX {} B",
+                            display(&player["peer_rx_bytes"]),
+                            display(&player["peer_tx_bytes"])
                         ));
                     }
                 }
             }
         }
         if v["truncated"] == true {
-            line("Results capped by QM_STATUS_ROWS".into())
+            line("Results capped by QM_STATUS_ROWS or 1024 player samples".into())
         }
     } else {
         for section in [tab, "limits"]

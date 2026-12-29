@@ -1,15 +1,15 @@
-# QM wire protocol v1
+# QM wire protocol v2
 
 [JSON Schemas](schemas.json) contains independent schema roots by type name. Extract the named schema before resolving its local references. Generate it from `qm schemas`. Bodies are UTF-8 JSON. Send `Content-Type: application/json` and omit query strings. Send credentials only in HTTPS request bodies or the authenticated TLS transport stream. In proxy mode the internal HTTP hop is plaintext and requires an isolated network. Browser requests must carry a single allowed `Origin` matching the signed grant. Server commands can omit Origin.
 
 | Method and path | Request | Success (HTTP 200) |
 | --- | --- | --- |
-| GET /v1/info | none | Info, including public boot ID, URLs, audience, STUN, timing and size limits |
-| POST /v1/commands | Signed | Receipt |
-| POST /v1/sessions | Claim | Credentials |
-| POST /v1/resume | Resume | Fresh Credentials |
-| POST /v1/exchange | Exchange | Snapshot or `{"ok":true}` on leave |
-| HTTP/3 CONNECT /v1/transport | first bidirectional stream | one-byte acceptance, then datagrams |
+| GET /v2/info | none | Info, including public boot ID, URLs, audience, STUN, timing and size limits |
+| POST /v2/commands | Signed | Receipt |
+| POST /v2/sessions | Claim | Credentials |
+| POST /v2/resume | Resume | Fresh Credentials |
+| POST /v2/exchange | Exchange | Snapshot or `{"ok":true}` on leave |
+| HTTP/3 CONNECT /v2/transport | first bidirectional stream | one-byte acceptance, then datagrams |
 
 Errors have the shape `{"error":"denied"}`. Codes are `invalid` or `gap` (400), `expired` or `denied` (403), `replay`, `conflict` or `stale` (409), `too_large` (413), `full` or `limited` (429), and `unavailable` (503). Admission limits can return an empty 429. Treat non-JSON HTTP failures as errors. Retry transient failures with backoff. Refresh admission after revocation or restart.
 
@@ -43,36 +43,93 @@ Room IDs and capabilities carry 192 random bits. Seats are zero-based. Room look
 
 IDs use 1–96 ASCII letters, digits, hyphens or underscores. Command expiry is exclusive. Future issuance tolerates the configured skew. The maximum lifetime defaults to 30 seconds. Under one lock QM consumes `(iss,jti)` and checks `(iss,op)`. To retry, sign the same action and params with a new `jti` and the same `op`, supplied as the final SDK argument. Changed params conflict. Successful receipts remain cached for the larger of invite lifetime and command lifetime plus skew. A cached receipt never extends or replenishes a capability. Keep retries within that window and boot. Fail closed when the replay cache fills.
 
+## Game client migration
+
+QM serves only protocol v2. Both SDKs check `GET /v2/info` for `version: 2`. The previous control API, room-wide votes and peer relay probes have been removed. There is no compatibility mode.
+
+1. Coordinate the QM, game backend and browser updates between matches. Restarting QM ends existing rooms. Build both SDKs with `npm run build`, update the backend's `@qm/server` dependency and serve the rebuilt browser module. Invalidate any cached v1 bundle.
+2. Keep the API origin, ports, keys and game policies. Change explicit `QM_WT_URL` settings to end in `/v2/transport`. Update any path-specific proxy rules or probes to use `/v2/`. The supplied Compose and Traefik templates already use the new path.
+3. Custom clients should use the endpoints in the table above. Command signatures, grant and resume request bodies are unchanged. Send both generations from the latest snapshot for inputs and transport controls. Use the server challenge and confirmation flow below.
+4. Keep one `QMClient` per player and HTTPS available throughout play. Existing connect, send, event, resume and leave calls still work. Remove game logic that waits for matching paths, resets input counters on path changes or treats a path callback as a match restart.
+5. `onPath(path, membershipGeneration, transportGeneration)` reports local state on changes to either generation. Read `activePath`, `membershipGeneration` and `pathGeneration` on the instance. Never compare transport generations between players. Optional `setQuicEnabled(false)` restricts this player's relay to HTTPS. Pass `true` to retry immediately when eligible. Direct play still follows the game's policy.
+
 ## Players and cursors
 
-Exchange `{"grant":"<seat-grant>"}` once. Treat `session` and `resume` as opaque bearer secrets. `expires` uses Unix milliseconds. Resume with `{"resume":"<resume>"}` before session expiry and within the inactivity grace period. Rotation revokes both previous secrets and the previous relay link, retains the queue and resets negotiation. The returned `accepted` and `input_seq` initialize the sender. A lost grant or resume response may require backend re-admission. An explicit leave uses `{"session":"<session>","leave":true}`.
+Exchange `{"grant":"<seat-grant>"}` once. Treat `session` and `resume` as opaque bearer secrets. `expires` uses Unix milliseconds. Resume with `{"resume":"<resume>"}` before session expiry and within the inactivity grace period. Rotation revokes the old secrets, ticket and link. It retains the event queue and restarts that seat on HTTPS. The returned `accepted` and `input_seq` initialize the sender. Keep any higher local sequence, including inputs sent directly. A lost grant or resume response may require backend re-admission. Leave explicitly with `{"session":"<session>","leave":true}`.
 
-Fetch the first snapshot with `{"session":"<session>","generation":0}`. For example, when the snapshot gives generation 3, send a batch with
+Fetch the first snapshot with `{"session":"<session>","generation":0}`. Echo both returned generations on further exchanges. For example, a player on HTTPS might send
 
 ```json
 {
-  "session":"<session>","generation":3,"ack":0,
+  "session":"<session>","generation":3,"transport_generation":1,"ack":0,
   "input":{"seq":12,"data":{"x":4}},
   "events":[{"seq":1,"data":{"ready":true}}]
 }
 ```
 
-* `members` lists seat numbers. The map `sources` gives the generation in which each seat joined or resumed. Retain each sender’s input high water mark across path changes until that value changes. `accepted` acknowledges the highest contiguous event sequence sent by this player. Start at 1. Retain unacknowledged events and repeat them on HTTPS. Duplicates are ignored and gaps rejected. A sender receives no copy of its own event.
-* Each recipient has a separate increasing `cursor`. Deliver `events` in order once per cursor, then set `ack` to the last processed cursor. Delivery is at least once until acknowledged. The SDK suppresses duplicates in a running instance. Persist application idempotency keys if effects must survive a browser crash. An overflowing recipient is removed. Disconnected or late joiners have no historical replay.
-* Use one outstanding `{"session":"<session>","generation":3,"ack":1,"wait":true}` for bounded long polling. Send concurrently on separate requests. A change wakes the poll. A timeout returns a snapshot. Do not combine poll, leave, ticket, signal or readiness controls with each other or with a batch.
-* Inputs are replaceable, monotone safe integers per sender, with no retransmission. Only the latest undelivered input per sender is kept for HTTPS. Events always use HTTPS and span generations. Old generation inputs, signals and votes are ignored or rejected. Process reliable cursors even when a delayed response has obsolete path metadata.
-* SDK callbacks receive trusted seat metadata and **untrusted** game data. Validate that data before use. Latency samples are request RTT on HTTPS sends and probe RTT to the last responding peer on a fast path. Long-poll wait time is excluded.
+| Snapshot data | Meaning |
+| --- | --- |
+| `generation`, `members`, `sources` | Membership revision, occupied seats and each seat's join or resume revision. Join, resume, leave, kick, expiry and overflow change membership. Pending inputs and RTC signaling from the old membership expire. Other players keep established relay links. |
+| `path`, `transport_generation` | The receiving player's path and local revision. Path commits, cancellations, fallback and resume advance this revision. Attaching a candidate alone preserves pending inputs, SDP and event queues. |
+| `direct_allowed` | Both seats are eligible to negotiate RTC. The SDK tries direct once per eligible membership. |
+| `accepted` | Highest contiguous event sequence QM accepted from this player. |
+| `events`, `inputs` | Reliable deliveries and latest pending HTTPS inputs, including inputs queued just before an upgrade. |
 
-## Direct and relay negotiation
+* Use one outstanding `{"session":"<session>","generation":3,"transport_generation":1,"ack":1,"wait":true}` for bounded long polling. Send concurrently on separate requests. A change wakes the poll. A timeout returns a snapshot. Keep poll, leave, ticket, signal and readiness controls separate from each other and from gameplay batches.
+* Events always use HTTPS. Start sequence numbers at 1. Repeat unacknowledged events. Duplicates are ignored and gaps rejected. Each recipient has an increasing `cursor`. Deliver in order once per cursor, then set `ack` to the last processed cursor. Delivery is at least once until acknowledged. Use application idempotency keys for effects that must survive browser crashes. An overflowing recipient is removed. A later join has no historical replay.
+* Inputs are replaceable, increasing safe integers starting at 1. Use a single counter and one received high water mark per sender across **all** paths. Reset a sender's watermark only when its `sources` value changes. The serialized input object including sequence is limited to `frame_bytes - 128` bytes. Events, acknowledgments and reliable cursors survive both generation changes. Ignore obsolete path metadata, signals and inputs even when processing reliable data in a delayed response.
+* There is no sender or destination choice on uplink. QM derives the sender, room and recipients from authentication. The sender never receives its own gameplay. All game data is untrusted. Validate it before use.
 
-The browser SDK requests unreliable transport. After ticket authentication, it uses the default reader on `datagrams.readable` and prefers `datagrams.createWritable()`, with `datagrams.writable` on older implementations. Peers can use different interfaces. The SDK requests receive and send queue limits of 16 and 3 datagrams when supported. Backpressure stops new input writes while allowing two bounded control slots for probes and echoes. Closing a candidate cancels pending reads, aborts pending writes and releases its stream locks.
+## Independent relays
 
-Read `client.lastDatagramError` on `transport-failed` for a sanitized setup reason. Values are `Reliable only`, `No readable`, `No writable`, `Reader init` or `Writer init`. It is undefined before setup fails and resets on the next QUIC attempt or fresh connection. No browser exception text is exposed.
+| Ingress | HTTPS recipient | QUIC recipient |
+| --- | --- | --- |
+| HTTPS batch on an HTTPS seat | Replace that sender's queued input and wake the recipient | Send an authenticated server datagram immediately |
+| QUIC input on an active link | Replace that sender's queued input and wake the recipient | Send a separate datagram on the recipient's link |
 
-HTTPS works immediately. Membership changes or resume move the room to a new HTTPS generation. Two-seat `direct_first` tries RTC then QUIC. `relay_first` reverses the order. `private` permits QUIC and HTTPS only. `https` stays on HTTPS. Larger rooms skip RTC. While negotiating, continue regular HTTPS traffic.
+The same routing rules apply to every other occupied seat, including larger rooms. Each send spends the game's and service's bandwidth budgets. There is one pending HTTPS input per sender and recipient. QUIC uses bounded datagram queues. A lost input or an input racing a transition can be superseded or dropped. Use events for effects requiring delivery.
 
-1. Seat 0 creates `qm-input` with `ordered:false,maxRetransmits:0`. It posts `signal:{"type":"offer","sdp":"<local SDP>"}` on exchange. Seat 1 responds with an answer. The browser collects candidates up to its probe timeout. There is no TURN. Both peers probe the channel and echo nonces.
-2. For relay, request `ticket:true` through exchange. Connect to the advertised WebTransport URL. On the first bidirectional stream write a two-byte big-endian length followed by the UTF-8 one-use ticket (maximum 256 bytes). Require ASCII `1` from QM before using datagrams. The session is bound to its existing seat and Origin. New tickets supersede unused ones. Attaching a relay link restarts that seat's probe and vote state within the current generation. It leaves queued HTTPS inputs, signaling and reliable events intact.
-3. Send `{"kind":"probe","generation":3,"nonce":"<uuid>"}`. Each receiving peer returns `{"kind":"echo","generation":3,"nonce":"<same-uuid>"}`. QM routes echoes only to the probing player. QM verifies each relay client's round trip through every other seat. Echoing one's own probe cannot qualify. Direct readiness relies on both peers' reports.
-4. Submit `ready:"quic"` or `ready:"direct"` with the current session and generation. A unanimous live vote increments generation and selects the path. Use the **new** generation for `{"kind":"input","generation":4,"input":{"seq":13,"data":{"x":5}}}`. QM supplies `from` and `member` on relay inputs and `from` on probes. RTC derives the sender from the channel. There is no destination parameter.
-5. Heartbeat loss or closure returns the room to HTTPS via `ready:"https"` or server detach. The SDK can continue to the next candidate. A transport failure emits `transport-failed`. API network failures emit `qm-unreachable` and trigger bounded backoff. Restored reachability emits `online`. Rejected credentials emit `expired`. The SDK cannot coordinate a transition or acknowledge reliable events during a complete QM outage.
+1. While on HTTPS, request `ticket:true` on exchange. Open the advertised WebTransport URL with unreliable datagrams enabled. On the first bidirectional stream write a two-byte big-endian length and the UTF-8 ticket (maximum 256 bytes). Require ASCII `1` before sending datagrams. The single-use ticket binds the connection to the authenticated seat and Origin. A new ticket supersedes an unused ticket.
+2. Send a fresh probe to QM. Only its authenticated connection gets the echo. The following example shows one message per line, first the request and then the response.
+
+```json
+{"kind":"probe","generation":3,"transport_generation":1,"nonce":"a-unique-nonce"}
+{"kind":"echo","generation":3,"transport_generation":1,"nonce":"a-unique-nonce","challenge":"<random-challenge>"}
+```
+
+3. Match the nonce and both generations. The latest challenge is single-use, specific to this link and valid for `probe_ms`. Return it over HTTPS before the candidate deadline (`transition_ms`).
+
+```json
+{"session":"<session>","generation":3,"transport_generation":1,"ready":"quic","proof":"<random-challenge>"}
+```
+
+4. Wait for a snapshot confirming `quic`. Use the newly returned local transport generation for subsequent datagrams. For example, the sender may use generation 2 while another player uses generation 7. QM stamps each downlink with the **recipient's** transport generation and supplies `from` and `member`. Reject mismatched membership or transport generations and non-increasing sequences.
+
+```json
+{"kind":"input","generation":3,"transport_generation":2,"input":{"seq":13,"data":{"x":5}}}
+{"kind":"input","generation":3,"transport_generation":7,"from":0,"member":"<member>","input":{"seq":13,"data":{"x":5}}}
+```
+
+5. Continue probing at `heartbeat_ms` on the active link. Match each server echo and confirm its challenge by **datagram** using `{"kind":"echo","generation":3,"transport_generation":2,"challenge":"<random-challenge>"}`. Only valid confirmations extend the server heartbeat deadline. After two probe intervals without a confirmed round trip, connection closure or an HTTPS `ready:"https"` request, QM returns that seat to HTTPS. Other relay users keep their paths and generations. The SDK retries failed QUIC attempts after `relay_retry_ms`.
+6. Keep authenticated HTTPS exchanges going. Datagram traffic alone cannot renew a session. Old links, expired credentials, mismatched controls and stale packets cannot reactivate a transport.
+
+## Direct WebRTC and policies
+
+| Game policy | Selection |
+| --- | --- |
+| `direct_first` | Prefer coordinated RTC once both seats qualify. A solo player can already use QUIC. Keep an existing relay while negotiating direct. After direct failure use individual relays. |
+| `relay_first` | Try each relay independently. Permit RTC for two seats after both have failed to establish or maintain QUIC. A working QUIC seat can keep playing with an HTTPS seat. |
+| `private` | Allow QUIC and HTTPS. Reject RTC signaling and direct readiness. |
+| `https` | Only HTTPS. Reject relay tickets and RTC. |
+
+RTC requires a capacity of two and two occupied seats. Seat 0 creates `qm-input` with `ordered:false,maxRetransmits:0`. Send `signal:{"type":"offer","sdp":"<local SDP>"}` on HTTPS exchange. Seat 1 sends the answer. Gather ICE candidates up to the probe timeout. There is no TURN. Both peers send `{"kind":"probe","generation":3,"nonce":"<uuid>"}` and echo the other's nonce with `kind:"echo"`. Direct packets use the room generation and the current channel identity. Derive the sender from the channel.
+
+After a round trip each player submits `ready:"direct"` over HTTPS with its own current generations. Two unexpired votes within `transition_ms` commit both seats to direct and advance both transport generations. Direct inputs use `{"kind":"input","generation":3,"input":{"seq":14,"data":{"x":6}}}`. Continue the channel heartbeat. A direct failure requests `ready:"https"` and ends direct play for the pair. A membership change also invalidates the pair. The participants then negotiate independently.
+
+## Browser diagnostics
+
+The SDK prefers `datagrams.createWritable()` and supports `datagrams.writable`. It requests receive and send limits of 16 and 3 datagrams when available. Backpressure leaves two bounded control slots. Closing a candidate cancels reads, aborts writes and releases stream locks. `lastDatagramError` can report `Reliable only`, `No readable`, `No writable`, `Reader init` or `Writer init`. It resets on the next QUIC attempt or fresh connection.
+
+A transport failure emits `transport-failed`. Exchange can report a fixed `failure` code alone or with HTTPS fallback. SDK latency measures non-poll HTTPS requests, server QUIC echoes or direct peer echoes. Optional `sample` carries unsigned integer `rtt_ms`, `sent`, `lost` and RTC application counters `peer_rx_bytes`, `peer_tx_bytes`. Loss cannot exceed sent. Client reports only inform diagnostics. See [operator metrics](deployment.md) for units.
+
+Network failures during polling or gameplay exchange emit `qm-unreachable` and trigger bounded backoff. Restored reachability emits `online`. Rejected credentials emit `expired`. No reliable acknowledgments or coordinated transitions are possible during a complete QM outage.
