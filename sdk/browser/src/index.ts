@@ -450,7 +450,23 @@ export class QMClient {
         this.ack = e.cursor
         this.callbacks.onEvent?.(e.from, e.event.data, e.cursor)
       }
-    if (r.generation < this.generation || r.transport_generation < this.transportGeneration) return
+    if (r.generation < this.generation) return
+    if (r.transport_generation < this.transportGeneration) {
+      // QM takes a queued offer/answer once. A QUIC commit can overtake that
+      // response without replacing the RTC pair. Only carry the signal across
+      // this one upgrade, never the old route, readiness, ticket or inputs.
+      if (
+        r.generation === this.generation &&
+        r.transport_generation + 1 === this.transportGeneration &&
+        r.path === 'https' &&
+        this.path === 'quic' &&
+        this.#auth?.policy === 'direct_first' &&
+        r.direct_allowed &&
+        this.directAllowed
+      )
+        this.acceptSignal(r.signal)
+      return
+    }
     const membership = this.generation !== r.generation
     const changed = this.transportGeneration !== r.transport_generation
     const old = this.path
@@ -499,13 +515,16 @@ export class QMClient {
       void this.flush()
     }
     this.negotiate()
-    const pc = this.pc
-    if (r.signal && pc)
-      void this.signal(pc, r.signal).catch(() => {
-        if (this.pc === pc) this.failed('direct')
-      })
+    this.acceptSignal(r.signal)
     // The commit response may contain the last queued HTTPS sample.
     for (const f of r.inputs) if (f.generation === this.generation) this.input(f.from, f.input)
+  }
+  private acceptSignal(signal: Snapshot['signal']) {
+    const pc = this.pc
+    if (signal && pc && this.path !== 'direct')
+      void this.signal(pc, signal).catch(() => {
+        if (this.pc === pc) this.failed('direct')
+      })
   }
   private input(from: number, input: Message) {
     if (
@@ -596,7 +615,9 @@ export class QMClient {
     }
     if (
       this.path !== 'https' ||
-      this.rtc ||
+      // A direct-first room can probe both candidates while HTTPS carries inputs.
+      // In relay-first rooms give the server-authorized RTC fallback its turn.
+      (this.rtc && this.#auth.policy !== 'direct_first') ||
       this.relay ||
       !this.quicEnabled ||
       this.#auth.policy === 'https' ||
