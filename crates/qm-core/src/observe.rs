@@ -34,33 +34,67 @@ impl Core {
             let c = counts.entry(id).or_default();
             c.0 += 1;
             c.1 += r.players.len();
-            paths[match r.path {
-                Path::Https => 0,
-                Path::Direct => 1,
-                Path::Quic => 2,
-            }] += 1;
+            for p in r.players.values() {
+                paths[match p.route.path {
+                    Path::Https => 0,
+                    Path::Direct => 1,
+                    Path::Quic => 2,
+                }] += 1;
+            }
             if rooms.len() >= max {
                 continue;
             }
-            let mut links = Vec::new();
-            for (seat, p) in &r.players {
+            let mut players = Vec::new();
+            let mut seats: Vec<_> = r.players.iter().collect();
+            seats.sort_unstable_by_key(|(seat, _)| **seat);
+            for (seat, p) in seats {
                 if samples >= 1024 {
                     break;
                 }
-                if let Some((ms, lost, sent)) = p.link.as_deref().and_then(&stats) {
-                    samples += 1;
-                    links.push(
-                        json!({"seat":seat,"rtt_ms":ms,"lost_packets":lost,"sent_packets":sent}),
-                    );
-                }
+                samples += 1;
+                let route = &p.route;
+                let quic = route.path == Path::Quic;
+                let measures = if quic {
+                    route.link.as_ref().and_then(|l| stats(&l.id))
+                } else {
+                    route
+                        .sample
+                        .map(|s| (s.rtt_ms.into(), s.lost.into(), s.sent.into()))
+                };
+                let health = if !p.active(t, &self.limits) {
+                    "inactive"
+                } else if route.link.as_ref().is_some_and(|l| l.deadline <= t) {
+                    "timeout"
+                } else if !quic && route.link.is_some() {
+                    "probing"
+                } else if route.ticket.as_ref().is_some_and(|x| x.until > t) {
+                    "handshake"
+                } else if route.path == Path::Https && route.failure.is_some() {
+                    "fallback"
+                } else {
+                    "active"
+                };
+                players.push(json!({
+                    "seat":seat, "path":route.path, "transport_generation":route.generation,
+                    "health":health, "last_failure":route.failure,
+                    "measurement":match route.path {
+                        Path::Quic => "server packets", Path::Https => "client requests", Path::Direct => "client probes",
+                    },
+                    "rtt_ms":measures.map(|m|m.0),
+                    "lost":measures.map(|m|m.1), "sent":measures.map(|m|m.2),
+                    "traffic":route.traffic,
+                    "peer_rx_bytes":route.sample.filter(|_|route.path==Path::Direct).map(|s|s.peer_rx_bytes),
+                    "peer_tx_bytes":route.sample.filter(|_|route.path==Path::Direct).map(|s|s.peer_tx_bytes),
+                }));
             }
             rooms.push(json!({
                 "game":id, "room_ref":r.reference,
                 "occupied":r.players.len(), "capacity":r.capacity,
-                "path":r.path, "reason":r.reason,
-                "reconnects":r.reconnects, "server_quic":links
+                "generation":r.generation, "reason":r.reason,
+                "reconnects":r.reconnects, "players":players
             }));
         }
+        rooms.sort_unstable_by_key(|r| r["room_ref"].as_u64());
         let current = self.window.second == t / 1000;
         let games: Vec<_> = self
             .games
@@ -85,7 +119,7 @@ impl Core {
                 "ingress_Bps":self.last_rate.0, "egress_Bps":self.last_rate.1
             },
             "games":games, "rooms":rooms,
-            "truncated":nr>max||self.games.len()>max||samples>=1024
+            "truncated":nr>max||self.games.len()>max||samples<np
         })
     }
 }

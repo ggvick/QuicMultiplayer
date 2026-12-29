@@ -42,7 +42,7 @@ async fn authenticate(
     let req = incoming.await?;
     let origin = req.origin().unwrap_or_default().to_string();
     ensure!(
-        req.path() == "/v1/transport" && app.c.origins.contains(&origin),
+        req.path() == "/v2/transport" && app.c.origins.contains(&origin),
         "origin or path"
     );
     let ip = req.remote_address().ip();
@@ -78,6 +78,14 @@ async fn authenticate(
         .await
         .is_ok_and(|r| r.is_ok())
     {}
+    {
+        let mut st = app.state();
+        ensure!(
+            st.core.linked(&attachment.link, now())
+                && st.core.outbound(tenant(&attachment.link), 1, now()).is_ok(),
+            "grant"
+        );
+    }
     tx.write_all(b"1").await?;
     tx.finish().await?;
     Ok((conn, attachment))
@@ -100,7 +108,7 @@ pub async fn serve(app: Shared, incoming: IncomingSession) {
         tokio::select! {
             _ = app.stop.cancelled() => break,
             _ = check.tick() => {
-                if !app.state().core.linked(link, now()) { break }
+                if !app.state().core.check_link(link, now()) { break }
             }
             result = conn.receive_datagram() => {
                 let Ok(buf) = result else { break };
@@ -125,6 +133,7 @@ fn forward(app: &App, link: &str, conn: &Connection, buf: &[u8]) -> bool {
     {
         return false;
     }
+    st.core.traffic(link, buf.len(), false);
     if buf.len() > app.c.limits.frame_bytes as usize {
         return false;
     }
@@ -134,20 +143,27 @@ fn forward(app: &App, link: &str, conn: &Connection, buf: &[u8]) -> bool {
     let Ok(relay) = st.core.relay(link, d, t) else {
         return false;
     };
-    let Ok(data) = serde_json::to_vec(&relay.packet) else {
-        return false;
-    };
-    for target in relay.targets {
+    send(&mut st, id, &relay, t);
+    true
+}
+
+// Both HTTPS and QUIC ingress call this before releasing the admission lock.
+// The recipient's link and transport generation cannot rotate underneath us.
+pub fn send(st: &mut Hub, id: &str, sends: &[qm_core::Relay], t: u64) {
+    for relay in sends {
+        let Ok(data) = serde_json::to_vec(&relay.packet) else {
+            st.live.drops += 1;
+            continue;
+        };
         if st.core.outbound(id, data.len(), t).is_ok()
             && st
                 .links
-                .get(&target)
+                .get(&relay.target)
                 .is_some_and(|peer| peer.send_datagram(&data).is_ok())
         {
-            continue;
+            st.core.traffic(&relay.target, data.len(), true);
         } else {
             st.live.drops += 1;
         }
     }
-    true
 }

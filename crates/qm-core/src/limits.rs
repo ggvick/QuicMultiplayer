@@ -36,6 +36,7 @@ limits! {
  handshake_ms:5000,200,30000,"ms";
  probe_ms:2000,200,30000,"ms";
  heartbeat_ms:1000,100,10000,"ms";
+ relay_retry_ms:5000,500,60000,"ms between relay attempts";
  transition_ms:8000,500,60000,"ms";
  poll_ms:10000,100,30000,"ms";
  shutdown_s:10,1,120,"s";

@@ -14,7 +14,7 @@ All three run the same image. See the [Traefik and Portainer runbook](traefik.md
 
 1. Use a dedicated service account or the supplied non-root image. Keep the demonstration backend, local CA overrides, test passes, fixture directory and developer signing keys off the QM host.
 2. Provision an issuer-trusted certificate for the advertised hostnames. Mount only the necessary files read-only. Keep the registry writable only by the operator. Use a different signing key for each game and a separate key for TLS.
-3. Set exact public URLs and origins. `GET /v1/info` is public and returns the boot ID, API and WebTransport URLs, audience, STUN list, protocol version, client timers and payload limits. Never put credentials in these values. Keep `/status`, `/metrics` and the other health endpoints on private loopback.
+3. Set exact public URLs and origins. `GET /v2/info` is public and returns the boot ID, API and WebTransport URLs, audience, STUN list, protocol version, client timers and payload limits. Never put credentials in these values. Keep `/status`, `/metrics` and the other health endpoints on private loopback.
 4. Authorize each admission on the game backend. Use `private` or `https` to prevent peer address negotiation. Disable query and body capture for sensitive routes at the proxy, application and tracing layers. Use a protected internal network for plaintext proxy traffic.
 5. Validate as the runtime user with `qm check-config`. Confirm `qm healthcheck`, certificate status and an actual two-player connection from outside the deployment network. Test UDP failure, recovery and a certificate replacement on staging. Monitor expiry, rejected reloads, drops, memory and latency. Size limits under realistic load before opening ingress.
 
@@ -68,15 +68,17 @@ Use the file settings for production. The binary also accepts inline standard ba
 
 Native defaults are `127.0.0.1:8443` for both `QM_HTTP_BIND` and `QM_QUIC_BIND`. To serve other hosts, bind to the intended interface and open only the required ports. Compose sets wildcard **container** listeners and restricts published **host** ports to loopback by default. For direct `docker run`, set both container bind addresses explicitly.
 
-* Direct mode serves HTTPS over TCP and HTTP/3 over UDP with TLS 1.3 in QM. Set `QM_HTTPS_URL=https://qm.example:8443` and `QM_WT_URL=https://qm.example:8443/v1/transport` to match public addressing. Only one UDP port is required. `QM_STUN_URLS` can contain comma-separated `stun:host:port` values. Empty uses host candidates only. No default third-party servers are contacted.
+* Direct mode serves HTTPS over TCP and HTTP/3 over UDP with TLS 1.3 in QM. Set `QM_HTTPS_URL=https://qm.example:8443` and `QM_WT_URL=https://qm.example:8443/v2/transport` to match public addressing. Only one UDP port is required. `QM_STUN_URLS` can contain comma-separated `stun:host:port` values. Empty uses host candidates only. No default third-party servers are contacted.
 * Proxy mode changes **only** the TCP listener to plaintext HTTP/1.1. Set `QM_PROXY=true` and restrict `QM_TRUSTED_CIDRS` to specific proxy networks, preferably individual /32 or /128 addresses. Protect the hop on an isolated network and restrict the port to the proxy. The public URL stays HTTPS. The terminating proxy must disable early data, strip client-supplied forwarding headers, then set exactly one `X-Forwarded-For` IP and `X-Forwarded-Proto: https`. QM rejects untrusted socket peers, lists of IPs, missing headers and Early-Data. Preserve Origin, disable caching and body logging, and set upstream timeouts above poll plus handshake time. Keep `QM_TRUSTED_CIDRS` empty in direct mode.
-* In split mode publish UDP directly to QM. Use the same external bridge as the proxy, set `EDGE_IP` to its actual static IPv4 address, point its HTTP service to `http://qm-backend:8080`, and set `QUIC_HOST` and `QUIC_PORT` on the Docker host. Mount `PEM_DIR` with chain.pem and tls.key, and `REGISTRY_DIR` with games.json. Use `API_NAME`, `API_SUFFIX`, `WT_NAME` and `WT_PORT` for public addressing. For example, an existing proxy can keep both TCP and UDP 443, serve the API at `https://qm.example`, and leave `https://qm.example:8443/v1/transport` to QM. Never route HTTP/3 to the plaintext API port. The browser needs CSP connect-src access to both public origins.
+* In split mode publish UDP directly to QM. Use the same external bridge as the proxy, set `EDGE_IP` to its actual static IPv4 address, point its HTTP service to `http://qm-backend:8080`, and set `QUIC_HOST` and `QUIC_PORT` on the Docker host. Mount `PEM_DIR` with chain.pem and tls.key, and `REGISTRY_DIR` with games.json. Use `API_NAME`, `API_SUFFIX`, `WT_NAME` and `WT_PORT` for public addressing. For example, an existing proxy can keep both TCP and UDP 443, serve the API at `https://qm.example`, and leave `https://qm.example:8443/v2/transport` to QM. Never route HTTP/3 to the plaintext API port. The browser needs CSP connect-src access to both public origins.
+
+When upgrading, replace any saved `QM_WT_URL` override with the new `/v2/transport` endpoint and update the server and browser SDKs together. [Migration steps](protocol.md#game-client-migration) cover custom integrations.
 
 ### Capacity and lifecycle
 
 `QM_HEALTH_PORT` must differ from the TCP port. It binds IPv4 loopback only. `GET /health` is liveness and `GET /ready` checks readiness. `qm healthcheck` queries readiness using TCP. Optional `GET /metrics` on that same private listener exposes room and player counts without labels. Do not publish this port. Logs include lifecycle and redacted reload diagnostics. SIGINT and SIGTERM stop acceptance, cancel polls, close relay links and drain requests for up to `QM_SHUTDOWN_S`.
 
-Keep reconnect grace longer than poll plus heartbeat, transition timeout at least the probe timeout and probe timeout at least the heartbeat interval. The SDK checks for missed fast-path heartbeats over two probe intervals. Keep batch within queue depth and request size at least 1024 bytes larger than the maximum event. Account for actual JSON escaping, SDP, certificates and headers when tuning request and transport limits. A session expires at its absolute deadline or after the reconnect grace without authenticated exchange activity. Empty rooms with no reservations expire after idle cleanup. Sweeps run on the cleanup interval.
+Keep reconnect grace longer than poll plus heartbeat, transition timeout at least the probe timeout and probe timeout at least the heartbeat interval. QM and the SDK check each QUIC link for missed round trips over two probe intervals. `QM_RELAY_RETRY_MS` sets the browser delay after a failed attempt (default 5000 ms). Budget for a probe, echo and confirmation per active link per heartbeat, as well as idle HTTPS latency samples. Existing manifests can omit the new variable. Keep batch within queue depth and request size at least 1024 bytes larger than the maximum event. Account for actual JSON escaping, SDP, certificates and headers when tuning request and transport limits. A session expires at its absolute deadline or after the reconnect grace without authenticated exchange activity. Empty rooms with no reservations expire after idle cleanup. Sweeps run on the cleanup interval.
 
 Rate limits count decoded HTTP request bodies and application datagram bytes. There is a global ingress and egress budget per one-second window, plus per-game budgets. Unauthenticated traffic cannot spend a game budget by naming a game. Shared source and global limits still apply. Each outgoing application response and each forwarded datagram copy consumes egress. Network overhead, TLS handshakes, private health checks and direct peer traffic are outside this accounting. Request and frame counts allow `QM_BURST` extra per IP and game per window. Count users behind shared NAT when sizing. `QM_MAX_COMMANDS` bounds each of the live replay and operation caches. Rate shaping at the network edge is still useful. Size RAM for queued JSON, serialization buffers, room fanout and TLS connections. The supplied container limits are a starting point, not a measured capacity guarantee.
 
@@ -103,7 +105,7 @@ SECRET_DIR=/srv/qm/runtime
 HTTP_HOST=192.0.2.10
 QUIC_HOST=192.0.2.10
 QM_HTTPS_URL=https://qm.example.com:8443
-QM_WT_URL=https://qm.example.com:8443/v1/transport
+QM_WT_URL=https://qm.example.com:8443/v2/transport
 QM_ORIGINS=https://play.example,https://club.example
 ```
 
@@ -160,10 +162,20 @@ docker exec -it "$cid" /qm tui
 | --- | --- |
 | `/health` | Process is responding |
 | `/ready` and `qm healthcheck` | API can accept the configured hop. Proxy mode also needs a working upstream TLS terminator for clients to reach it. |
-| `/certificate` | QM has a time-valid certificate for new TLS handshakes. Public UDP reachability still needs a room probe. |
+| `/certificate` | QM has a time-valid certificate for new TLS handshakes. Public UDP reachability still needs a per-seat probe. |
 
 Use Tab, Shift-Tab or Left/Right for Overview, Games, Rooms, Certificate and Configuration. Up/Down scroll. Type `/` to start a case-insensitive filter, Enter to finish, `/` then Enter to clear, `r` to refresh, `c` for compact mode, and `q`, Esc or Ctrl+C to exit. Narrow windows switch to compact automatically. Resize redraws the screen. `QM_TUI_REFRESH_MS` sets the polling interval while viewing. `QM_TUI_COMPACT` sets the initial layout.
 
-Status caps each game and room list at `QM_STATUS_ROWS`, QUIC samples at 1024 and the local viewer response at 4 MiB. `truncated` flags capped results. Room references are diagnostic numbers. Overview traffic counts application bytes per previous accounting second, game byte counters cover the current second. Drops and errors count service events. Use the QUIC packet counters for network loss. Room paths and transition reasons reflect coordinated state. RTT and lost/sent packets come from server QUIC connections. No peer bandwidth or browser-reported RTT is inferred. Client-only measurements remain in the browser SDK.
+Status caps each game and room list at `QM_STATUS_ROWS`, player samples at 1024 and the viewer response at 4 MiB. `truncated` flags capped results. Room references are diagnostic numbers. Overview path counts are **players**. Overview traffic covers the previous accounting second. Game byte counters cover the current second. Drops and errors count service events.
+
+The Rooms tab and `rooms[].players[]` in JSON show each seat's path, local generation, health and last failure. A room's `generation` and `reason` describe membership. The old room-wide `path` and `server_quic` fields are retired. Update any local monitoring that used them. Server RX/TX counters include authenticated exchange and datagram messages and bytes for a seat, including control traffic. They span transport changes and resume. They exclude protocol headers, admission, stream authentication and traffic between peers.
+
+| Path | RTT and loss source | Other counters |
+| --- | --- | --- |
+| QUIC | Server connection RTT and lost/sent QUIC packets on this connection | QM RX/TX |
+| HTTPS | Client request RTT and failed/sent non-poll exchanges | QM RX/TX |
+| Direct | Client probe RTT and missed/sent peer probes | QM RX/TX plus client-reported RTC application bytes |
+
+A dash means no sample. HTTPS request failures and peer probe misses are application measurements. Only QUIC shows server packet loss. Browser reports are untrusted diagnostics and have no role in admission, rate limits or challenge verification. Failures use fixed codes. No tokens, room identifiers, IPs, game payloads or SDP are needed in the viewer.
 
 Certificate states are `waiting` for first issuance, `healthy`, `expiring` within `QM_TLS_WARN_BEFORE_S`, and `degraded` on a rejected snapshot or expiry. Inspect `quic_ready` separately because a retained good certificate may still be valid. Scan, expiry and last-applied timestamps use Unix seconds. A successful unchanged scan does not advance the revision.

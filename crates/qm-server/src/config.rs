@@ -50,9 +50,9 @@ pub fn reference() -> Vec<(String, String, String, String)> {
         ),
         (
             "WT_URL",
-            "https://127.0.0.1:8443/v1/transport",
+            "https://127.0.0.1:8443/v2/transport",
             "URL",
-            "HTTPS with /v1/transport",
+            "HTTPS with /v2/transport",
         ),
         (
             "AUDIENCE",
@@ -257,7 +257,7 @@ impl Config {
         let https = v["QM_HTTPS_URL"].clone();
         let transport = v["QM_WT_URL"].clone();
         ensure!(
-            origin(&https) && transport.strip_suffix("/v1/transport").is_some_and(origin),
+            origin(&https) && transport.strip_suffix("/v2/transport").is_some_and(origin),
             "check QM_HTTPS_URL and QM_WT_URL canonical HTTPS endpoints"
         );
         let audience = v["QM_AUDIENCE"].clone();
@@ -372,7 +372,8 @@ impl Config {
             .parse()
             .context("QM_METRICS expected boolean")?;
         let info = qm_protocol::Info {
-            version: 1,
+            version: qm_protocol::VERSION,
+            relay_retry_ms: l.relay_retry_ms,
             boot: String::new(),
             https,
             transport,

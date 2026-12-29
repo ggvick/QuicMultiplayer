@@ -14,7 +14,7 @@ export const api = (game, kid = 'a') =>
     audience: 'qm',
   })
 export async function post(route, data) {
-  return fetch(url + '/v1/' + route, {
+  return fetch(url + '/v2/' + route, {
     method: 'POST',
     headers: { origin, 'content-type': 'application/json' },
     body: JSON.stringify(data),
@@ -37,14 +37,18 @@ export async function exercise(during = async () => {}) {
     assert.equal(r.status, 200)
     return r.json()
   }
-  const { generation } = await exchange(seats[0])
-  const { transport, poll_ms } = await (await fetch(url + '/v1/info')).json()
+  const snapshots = await Promise.all(seats.map((s) => exchange(s)))
+  const { generation } = snapshots[0]
+  const control = (i) => ({ generation, transport_generation: snapshots[i].transport_generation })
+  const { transport, poll_ms } = await (await fetch(url + '/v2/info')).json()
   if (process.env.TEST_URL) {
     const start = performance.now()
-    await exchange(seats[0], { generation, wait: true })
+    await exchange(seats[0], { ...control(0), wait: true })
     assert.ok(performance.now() - start >= poll_ms - 30, 'long poll returned early')
   }
-  const [a, b] = await Promise.all(seats.map((s) => exchange(s, { generation, ticket: true })))
+  const candidates = await Promise.all(
+    seats.map((s, i) => exchange(s, { ...control(i), ticket: true })),
+  )
   const child = spawn(
     process.env.DRIVER ?? 'target/debug/examples/relay_check',
     [transport, process.env.NODE_EXTRA_CA_CERTS],
@@ -56,19 +60,32 @@ export async function exercise(during = async () => {}) {
     assert.equal((await output.next()).value, expected)
   }
   try {
-    await send(JSON.stringify({ a: a.ticket, b: b.ticket, generation }), 'probed')
-    for (const s of seats) await exchange(s, { generation, ready: 'quic' })
-    const snapshot = await exchange(seats[0])
-    assert.equal(snapshot.path, 'quic')
-    const inputs = () => send(snapshot.generation, 'delivered')
+    child.stdin.write(
+      JSON.stringify({
+        tickets: candidates.map((s) => s.ticket),
+        generation,
+        transports: candidates.map((s) => s.transport_generation),
+      }) + '\n',
+    )
+    const proofs = JSON.parse((await output.next()).value)
+    for (const [i, s] of seats.entries()) {
+      snapshots[i] = await exchange(s, { ...control(i), ready: 'quic', proof: proofs[i] })
+      assert.equal(snapshots[i].path, 'quic')
+      assert.equal(snapshots[i].generation, generation)
+      if (!i) assert.equal((await exchange(seats[1])).path, 'https')
+    }
+    const inputs = () =>
+      send(JSON.stringify(snapshots.map((s) => s.transport_generation)), 'delivered')
     await inputs()
     await during(inputs, seats)
     // A waiting poll and parallel reliable batch must survive the reverse proxy.
-    const poll = exchange(seats[1], { generation: snapshot.generation, wait: true })
+    const poll = exchange(seats[1], { ...control(1), wait: true })
     await new Promise((r) => setTimeout(r, 300))
-    await exchange(seats[0], { generation: snapshot.generation, events: [{ seq: 1, data: 1 }] })
+    await exchange(seats[0], { ...control(0), events: [{ seq: 1, data: 1 }] })
     assert.equal((await poll).events[0].cursor, 1)
-    console.log('Two authenticated QUIC clients, room probe, input and HTTPS poll passed')
+    console.log(
+      'Two authenticated QUIC clients, independent probes, bidirectional input and HTTPS poll passed',
+    )
   } finally {
     child.stdin.end()
     child.kill()

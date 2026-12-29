@@ -38,7 +38,7 @@ const base = {
   QM_HTTP_BIND: '127.0.0.1:18443',
   QM_QUIC_BIND: '127.0.0.1:18443',
   QM_HTTPS_URL: url,
-  QM_WT_URL: url + '/v1/transport',
+  QM_WT_URL: url + '/v2/transport',
   QM_HEALTH_PORT: '19080',
   QM_GAMES_JSON_FILE: registry,
   QM_TLS_RELOAD_INTERVAL_S: '30',
@@ -95,7 +95,7 @@ if (process.getuid() !== 0) {
 write(store({ ...record('A'), domain: { main: 'svc.test', sans: ['localhost'] } }))
 check(env)
 write(store(record('wild', '*.example.test')))
-check({ ...env, QM_WT_URL: 'https://host.example.test/v1/transport' }, /exact/)
+check({ ...env, QM_WT_URL: 'https://host.example.test/v2/transport' }, /exact/)
 for (const [bad, pattern] of [
   [store(record('other', 'localhost')), /SAN mismatch/],
   [store(record('expired')), /expired/],
@@ -190,6 +190,8 @@ await run(env, async () => {
     )
     clean(viewer.stdout + viewer.stderr)
     assert.ok(viewer.status === 0 && viewer.stdout.includes('CERTIFICATE'), 'diagnostic TUI')
+    for (const text of ['seat 0', 'seat 1', 'RTT', 'server packets', 'QM RX', 'last failure'])
+      assert.ok(viewer.stdout.includes(text), 'missing player diagnostic ' + text)
     await inputs()
     write(store(record('A'), record('B')))
     await until((s) => s.certificate.state === 'healthy' && s.certificate.revision >= 2)
@@ -236,7 +238,7 @@ await run({ ...env, QM_PROXY: 'true', QM_TRUSTED_CIDRS: '127.0.0.1/32' }, async 
     assert.equal(cli('healthcheck').status, 0)
     assert.equal(
       (
-        await fetch('http://127.0.0.1:18443/v1/info', {
+        await fetch('http://127.0.0.1:18443/v2/info', {
           headers: { 'x-forwarded-proto': 'https', 'x-forwarded-for': '192.0.2.1' },
         })
       ).status,

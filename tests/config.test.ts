@@ -33,6 +33,7 @@ test('environment-only and redacted validation failures', () => {
     { QM_STUN_URLS: 'stun:host.example:65536' },
     { QM_STUN_URLS: 'stun:host.example:0' },
     { QM_HTTPS_URL: 'http://example.org' },
+    { QM_WT_URL: 'https://127.0.0.1:8443/v1/transport' },
     { QM_IDLE_S: '-1' },
     { QM_GAMES_JSON: 'sensitive_value' },
     { QM_QUIC_BIND: '0.0.0.0:443' },

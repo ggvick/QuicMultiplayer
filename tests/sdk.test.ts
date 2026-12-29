@@ -12,20 +12,34 @@ const read = (file: string) => readFileSync('.local/dev/' + file, 'utf8')
 const backend = (game: string, kid = 'a', keyGame = game) =>
   new QMServer({ url, game, kid, privatePem: read(keyGame + '-' + kid + '.pem'), audience: 'qm' })
 const post = (route: string, data: object, site = origin) =>
-  fetch(url + '/v1/' + route, {
+  fetch(url + '/v2/' + route, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: site },
     body: JSON.stringify(data),
   })
-const info = async () => await (await fetch(url + '/v1/info')).json()
+async function retired(route: string, body: object) {
+  const endpoint = url + '/v1/' + route
+  const headers = { origin, 'content-type': 'application/json' }
+  for (const method of ['OPTIONS', 'POST']) {
+    const r = await fetch(endpoint, {
+      method,
+      headers,
+      redirect: 'error',
+      body: method === 'POST' ? JSON.stringify(body) : undefined,
+    })
+    assert.equal(r.status, 400)
+  }
+}
+const info = async () => await (await fetch(url + '/v2/info')).json()
 test('only public discovery data crosses the API boundary', async () => {
-  const response = await fetch(url + '/v1/info', { headers: { origin } })
+  const response = await fetch(url + '/v2/info', { headers: { origin } })
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.equal(response.headers.get('access-control-allow-origin'), origin)
   assert.ok(!response.headers.has('set-cookie'))
   const allowed = new Set([
     'version',
+    'relay_retry_ms',
     'boot',
     'https',
     'transport',
@@ -42,12 +56,23 @@ test('only public discovery data crosses the API boundary', async () => {
     'frame_bytes',
     'queue',
   ])
-  const fields = Object.keys(await response.json())
+  const discovery = await response.json()
+  assert.equal(discovery.version, 2)
+  assert.equal(new URL(discovery.transport).pathname, '/v2/transport')
+  const fields = Object.keys(discovery)
   assert.ok(fields.length === allowed.size && fields.every((k) => allowed.has(k)))
-  for (const path of ['/status', '/metrics', '/certificate', '/ready', '/.env', '/v1/info?x=1']) {
+  for (const path of [
+    '/status',
+    '/metrics',
+    '/certificate',
+    '/ready',
+    '/.env',
+    '/v2/info?x=1',
+    '/v1/info',
+  ]) {
     assert.ok(!(await fetch(url + path)).ok)
   }
-  const denied = await fetch(url + '/v1/info', { headers: { origin: 'https://other.test' } })
+  const denied = await fetch(url + '/v2/info', { headers: { origin: 'https://other.test' } })
   assert.equal(denied.status, 403)
   assert.ok(!denied.headers.has('access-control-allow-origin'))
   const failure = await post('exchange', { session: 'sensitive_value' })
@@ -95,6 +120,7 @@ test('verify pinning, freshness, boot, replay and signed operation retries', asy
       .sign(key)
   const send = (token: string) => post('commands', { token })
   const token = await sign()
+  await retired('commands', { token })
   const r = await Promise.all([send(token), send(token)])
   assert.deepEqual(r.map((x) => x.status).sort(), [200, 409])
   const { room } = await r.find((x) => x.ok)!.json()
@@ -132,6 +158,7 @@ test('game isolation, rotating keys, invite and grant races, two clients, resume
     const winners = results.filter((x) => x.status === 'fulfilled')
     assert.equal(winners.length, 1)
     const claim = winners[0].value
+    await retired('sessions', claim)
     assert.equal((await post('sessions', claim, 'https://untrusted.example')).status, 403)
     const responses = await Promise.all([post('sessions', claim), post('sessions', claim)])
     assert.deepEqual(responses.map((r) => r.status).sort(), [200, 403])
@@ -139,8 +166,14 @@ test('game isolation, rotating keys, invite and grant races, two clients, resume
   }
   const [x, y] = await Promise.all([enter(0), enter(1)])
   const exchange = (s: string, body = {}) => post('exchange', { session: s, ...body })
-  const { generation } = await (await exchange(x.session)).json()
-  const data = { generation, events: [{ seq: 1, data: 'hello' }], input: { seq: 1, data: 123 } }
+  const revisions = async (session: string) => {
+    const { generation, transport_generation } = await (await exchange(session)).json()
+    assert.ok(generation > 0 && transport_generation > 0)
+    return { generation, transport_generation }
+  }
+  const first = await revisions(x.session)
+  await retired('exchange', { session: x.session, leave: true })
+  const data = { ...first, events: [{ seq: 1, data: 'hello' }], input: { seq: 1, data: 123 } }
   assert.ok((await exchange(x.session, data)).ok)
   assert.ok((await exchange(x.session, data)).ok)
   const response = await (await exchange(y.session)).json()
@@ -149,10 +182,40 @@ test('game isolation, rotating keys, invite and grant races, two clients, resume
     response.events.map((e: any) => e.event.data),
     ['hello'],
   )
+  assert.ok(
+    (await exchange(y.session, { ...(await revisions(y.session)), input: { seq: 1, data: 456 } }))
+      .ok,
+  )
+  assert.equal((await (await exchange(x.session)).json()).inputs[0].input.data, 456)
+  await retired('resume', { resume: y.resume })
   const rotatedPlayer = await (await post('resume', { resume: y.resume })).json()
   assert.equal((await post('resume', { resume: y.resume })).status, 403)
   assert.equal((await exchange(y.session)).status, 403)
   assert.equal((await (await exchange(rotatedPlayer.session, { ack: 1 })).json()).events.length, 0)
+  const next = await revisions(x.session)
+  assert.ok(next.generation > first.generation)
+  assert.equal(next.transport_generation, first.transport_generation)
+  assert.ok(
+    (await revisions(rotatedPlayer.session)).transport_generation > first.transport_generation,
+  )
+  for (const [from, to] of [
+    [rotatedPlayer, x],
+    [x, rotatedPlayer],
+  ]) {
+    assert.ok(
+      (
+        await exchange(from.session, {
+          ...(await revisions(from.session)),
+          input: { seq: 2, data: from.seat },
+        })
+      ).ok,
+    )
+    const received = (await (await exchange(to.session)).json()).inputs
+    assert.deepEqual(
+      received.map((f: any) => [f.from, f.input.seq, f.input.data]),
+      [[from.seat, 2, from.seat]],
+    )
+  }
   await a.kick(room, 0)
   assert.equal((await exchange(x.session)).status, 403)
   await rotated.closeRoom(room)

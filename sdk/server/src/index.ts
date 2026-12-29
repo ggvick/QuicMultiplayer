@@ -30,12 +30,17 @@ export class QMServer {
   }
   private async execute<T>(action: string, params: object, op: string = randomUUID()): Promise<T> {
     const { url, game, kid, audience } = this.#config
-    const info = await fetch(url + '/v1/info', {
+    const info = await fetch(url + '/v2/info', {
       redirect: 'error',
       signal: AbortSignal.timeout(5000),
     })
     if (!info.ok) throw new CommandError(info.status, op, 'info unavailable')
-    const { boot, command_s } = (await info.json()) as { boot: string; command_s: number }
+    const { version, boot, command_s } = (await info.json()) as {
+      version: number
+      boot: string
+      command_s: number
+    }
+    if (version !== 2) throw new CommandError(info.status, op, 'QM protocol v2 required')
     for (let attempt = 0; ; attempt++) {
       const now = Math.floor(Date.now() / 1000)
       const token = await new SignJWT({ boot, op, command: { action, params } })
@@ -47,7 +52,7 @@ export class QMServer {
         .setJti(randomUUID())
         .sign(await this.#key)
       try {
-        const r = await fetch(url + '/v1/commands', {
+        const r = await fetch(url + '/v2/commands', {
           method: 'POST',
           redirect: 'error',
           headers: { 'content-type': 'application/json' },

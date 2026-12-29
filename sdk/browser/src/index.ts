@@ -1,7 +1,7 @@
 export type Path = 'https' | 'quic' | 'direct'
 export type Status = 'online' | 'transport-failed' | 'qm-unreachable' | 'expired' | 'disconnected'
 export interface Callbacks {
-  onPath?: (path: Path, generation: number) => void
+  onPath?: (path: Path, generation: number, transportGeneration: number) => void
   onStatus?: (status: Status) => void
   onInput?: (from: number, data: unknown, sequence: number) => void
   onEvent?: (from: number, data: unknown, cursor: number) => void
@@ -9,7 +9,21 @@ export interface Callbacks {
   /** Optional short-lived WebTransport certificate pin for local development. */
   certificateHash?: ArrayBuffer
 }
+type Fast = Exclude<Path, 'https'>
+const sampleCounters = () => ({ sent: 0, lost: 0, rtt_ms: 0, peer_rx_bytes: 0, peer_tx_bytes: 0 })
+type Failure =
+  | 'unsupported'
+  | 'handshake'
+  | 'datagram_setup'
+  | 'relay_closed'
+  | 'probe_timeout'
+  | 'heartbeat_timeout'
+  | 'direct_failed'
+  | 'direct_closed'
+type Probe = { deadline: number; ping: number; nonce: string; voted: boolean }
 type Info = {
+  version: number
+  relay_retry_ms: number
   transport: string
   stun: string[]
   poll_ms: number
@@ -34,6 +48,8 @@ type Session = {
 }
 type Message = { seq: number; data: unknown }
 type Snapshot = {
+  transport_generation: number
+  direct_allowed: boolean
   generation: number
   path: Path
   members: number[]
@@ -47,12 +63,79 @@ type Snapshot = {
 type Packet = {
   kind: 'probe' | 'echo' | 'input'
   generation: number
+  transport_generation?: number
+  challenge?: string
   nonce?: string
   from?: number
   input?: Message
 }
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 const encoder = new TextEncoder()
+export type DatagramFailure =
+  'Reliable only' | 'No readable' | 'No writable' | 'Reader init' | 'Writer init'
+
+// Keep this module standalone for games serving the compiled SDK as one file.
+// The shipped DOM typings still describe only the older datagram interface.
+function releaseDatagrams(
+  reader?: ReadableStreamDefaultReader<Uint8Array>,
+  writer?: WritableStreamDefaultWriter<Uint8Array>,
+) {
+  // Stop pending reads and discard stale inputs. Never wait on a dead network
+  // before releasing the stream locks or trying the next transport.
+  if (reader) {
+    try {
+      void reader.cancel().catch(() => {})
+    } catch {}
+    reader.releaseLock()
+  }
+  if (writer) {
+    try {
+      void writer.abort().catch(() => {})
+    } catch {}
+    writer.releaseLock()
+  }
+}
+
+function openDatagrams(wt: WebTransport & { reliability?: string }) {
+  let failure: DatagramFailure = 'No readable'
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  try {
+    if (wt.reliability === 'reliable-only') return { error: 'Reliable only' as const }
+    const datagrams = wt.datagrams as WebTransportDatagramDuplexStream & {
+      createWritable?: () => WritableStream<Uint8Array>
+      incomingMaxBufferedDatagrams?: number
+      outgoingMaxBufferedDatagrams?: number
+    }
+    const readable = datagrams?.readable
+    if (typeof readable?.getReader !== 'function') return { error: failure }
+    for (const [direction, limit] of [
+      ['incoming', 16],
+      ['outgoing', 3],
+    ] as const) {
+      const size = `${direction}MaxBufferedDatagrams` as const
+      const legacy = `${direction}HighWaterMark` as const
+      try {
+        if (size in datagrams) datagrams[size] = limit
+        else if (legacy in datagrams) datagrams[legacy] = limit
+      } catch {
+        /* Buffer hints are optional. */
+      }
+    }
+    failure = 'Writer init'
+    const modern = typeof datagrams.createWritable === 'function'
+    const writable = modern ? datagrams.createWritable!() : datagrams.writable
+    if (typeof writable?.getWriter !== 'function') return { error: 'No writable' as const }
+    failure = 'Reader init'
+    reader = readable.getReader()
+    failure = 'Writer init'
+    const writer = writable.getWriter()
+    return { reader, writer, api: modern ? 'createWritable' : 'writable' }
+  } catch {
+    releaseDatagrams(reader)
+    return { error: failure }
+  }
+}
+
 export function newer(seq: number, last: number) {
   return Number.isSafeInteger(seq) && seq > last
 }
@@ -81,19 +164,26 @@ export class QMClient {
   private pending: Message[] = []
   private received = new Map<number, number>()
   private sending = false
+  private resuming = false
   private status?: Status
-  private attempt?: Path
-  private plan: Path[] = []
+  private transportGeneration = 0
+  private directAllowed = false
+  private triedDirect = false
+  private retryAt = 0
+  private dropping = false
+  private relay?: Probe
+  private rtc?: Probe
+  private sampling = false
+  private lastSample = 0
+  private sample = sampleCounters()
+  private quicEnabled = true
   private pc?: RTCPeerConnection
   private channel?: RTCDataChannel
   private wt?: WebTransport
+  private reader?: ReadableStreamDefaultReader<Uint8Array>
   private writer?: WritableStreamDefaultWriter<Uint8Array>
+  private datagramError?: DatagramFailure
   private timer?: ReturnType<typeof setInterval>
-  private deadline = 0
-  private nonce = ''
-  private echoes = new Set<number>()
-  private ping = 0
-  private voted = false
   private stop = new AbortController()
   constructor(
     readonly url: string,
@@ -102,8 +192,24 @@ export class QMClient {
     if (!url.startsWith('https://') || !URL.canParse(url) || new URL(url).origin !== url)
       throw Error('Expected a canonical HTTPS origin')
   }
+  get membershipGeneration() {
+    return this.generation
+  }
+  get pathGeneration() {
+    return this.transportGeneration
+  }
+  /** Controls this seat's relay only. The game policy still governs RTC. */
+  setQuicEnabled(enabled: boolean) {
+    this.quicEnabled = enabled
+    if (enabled) this.retryAt = 0
+    this.negotiate()
+  }
   get activePath() {
     return this.path
+  }
+  /** Sanitized reason for a failed datagram setup, cleared at the next QUIC attempt. */
+  get lastDatagramError() {
+    return this.datagramError
   }
   get seat() {
     return this.#auth?.seat
@@ -119,7 +225,7 @@ export class QMClient {
   }
   private async request<T>(route: string, body?: object, wait = false): Promise<T> {
     const timeout = AbortSignal.timeout((wait ? this.info.poll_ms : 0) + 8000)
-    const r = await fetch(this.url + '/v1/' + route, {
+    const r = await fetch(this.url + '/v2/' + route, {
       method: body ? 'POST' : 'GET',
       redirect: 'error',
       credentials: 'omit',
@@ -132,9 +238,15 @@ export class QMClient {
       throw new QMError(r.status, (await r.json().catch(() => ({}))).error ?? 'request failed')
     return await r.json()
   }
+  private async discover() {
+    const info = await this.request<Info>('info')
+    if (info.version !== 2) throw Error('QM protocol v2 required')
+    this.info = info
+  }
   async connect(grant: string) {
     if (this.#auth) throw Error('already connected')
-    this.info = await this.request<Info>('info')
+    this.datagramError = undefined
+    await this.discover()
     this.ack = this.eventSeq = this.inputSeq = 0
     this.pending = []
     this.latest = undefined
@@ -142,22 +254,34 @@ export class QMClient {
   }
   async resume(resume = this.resumeCredential) {
     if (!resume) throw Error('missing resume credential')
-    this.info = await this.request<Info>('info')
-    const auth = await this.request<Session>('resume', { resume })
-    if (auth.member !== this.#auth?.member) {
-      this.ack = this.eventSeq = this.inputSeq = 0
-      this.pending = []
-      this.latest = undefined
+    if (this.resuming) throw Error('resume in progress')
+    this.resuming = true
+    try {
+      await this.discover()
+      const auth = await this.request<Session>('resume', { resume })
+      const same = auth.member === this.#auth?.member
+      if (!same) {
+        this.ack = this.eventSeq = this.inputSeq = 0
+        this.pending = []
+        this.latest = undefined
+      }
+      this.start(auth, same)
+    } finally {
+      this.resuming = false
     }
-    this.start(auth)
   }
-  private start(auth: Session) {
+  private start(auth: Session, keepSources = false) {
     this.reset()
     this.#auth = auth
-    this.generation = 0
+    this.generation = this.transportGeneration = this.retryAt = 0
+    this.sampling = this.dropping = this.directAllowed = false
+    this.timer = setInterval(() => this.tick(), Math.min(250, this.info.heartbeat_ms / 2))
     this.path = 'https'
-    this.received.clear()
-    this.sources = {}
+    if (!keepSources) {
+      this.received.clear()
+      this.sources = {}
+    }
+    this.sample = sampleCounters()
     this.eventSeq = Math.max(this.eventSeq, auth.accepted)
     this.inputSeq = Math.max(this.inputSeq, auth.input_seq)
     this.pending = this.pending.filter((m) => m.seq > auth.accepted)
@@ -168,7 +292,9 @@ export class QMClient {
     this.epoch++
     this.stop.abort()
     this.stop = new AbortController()
-    this.closeFast()
+    clearInterval(this.timer)
+    this.closeDirect()
+    this.closeRelay()
     this.sending = false
   }
   async disconnect() {
@@ -181,6 +307,9 @@ export class QMClient {
   }
   private failure(error: unknown) {
     if (error instanceof QMError && error.status === 403) {
+      // The server revokes the old session before the resume response
+      // reaches this browser. Its old poll must not abort that response.
+      if (this.resuming) return
       this.reset()
       this.#auth = undefined
       this.report('expired')
@@ -190,15 +319,38 @@ export class QMClient {
     if (!this.#auth) throw Error('disconnected')
     const epoch = this.epoch
     const start = performance.now()
-    const r = await this.request<Snapshot>(
-      'exchange',
-      { session: this.#auth.session, ack: this.ack, generation: this.generation, wait, ...extra },
-      wait,
-    )
+    const sample = this.sample
+    const measure = !wait && this.path === 'https'
+    let r: Snapshot
+    try {
+      r = await this.request<Snapshot>(
+        'exchange',
+        {
+          session: this.#auth.session,
+          ack: this.ack,
+          generation: this.generation,
+          transport_generation: this.transportGeneration,
+          sample: this.path !== 'quic' && sample.sent ? sample : undefined,
+          wait,
+          ...extra,
+        },
+        wait,
+      )
+    } catch (e) {
+      if (measure && !(e instanceof QMError)) {
+        sample.sent++
+        sample.lost++
+      }
+      throw e
+    }
     if (epoch !== this.epoch) throw Error('obsolete session')
     if (this.status === 'qm-unreachable') this.report('online')
-    if (!wait && this.path === 'https')
-      this.callbacks.onLatency?.(performance.now() - start, 'https')
+    if (measure && sample === this.sample) {
+      sample.sent++
+      sample.rtt_ms = Math.round(performance.now() - start)
+      this.lastSample = performance.now()
+      this.callbacks.onLatency?.(sample.rtt_ms, 'https')
+    }
     this.consume(r)
     return r
   }
@@ -218,6 +370,7 @@ export class QMClient {
   }
   sendEvent(data: unknown) {
     if (!this.#auth) throw Error('disconnected')
+    if (!Number.isSafeInteger(this.eventSeq + 1)) throw Error('event sequence exhausted')
     if (this.pending.length >= this.info.queue) throw Error('event queue full')
     const text = JSON.stringify(data)
     if (!text || encoder.encode(text).length > this.info.event_bytes)
@@ -229,6 +382,7 @@ export class QMClient {
     if (!this.#auth) throw Error('disconnected')
     const text = JSON.stringify(data)
     if (!text) throw Error('invalid input')
+    if (!Number.isSafeInteger(this.inputSeq + 1)) throw Error('input sequence exhausted')
     const input = { seq: ++this.inputSeq, data: JSON.parse(text) }
     if (encoder.encode(JSON.stringify(input)).length > this.info.frame_bytes - 128)
       throw Error('input too large')
@@ -243,7 +397,7 @@ export class QMClient {
     void this.flush()
   }
   private async flush() {
-    if (this.sending || !this.#auth) return
+    if (this.sending || !this.#auth || !this.generation) return
     const epoch = this.epoch
     this.sending = true
     let backoff = 250
@@ -287,6 +441,8 @@ export class QMClient {
     }
   }
   private consume(r: Snapshot) {
+    // Reliable cursors survive both types of generation change and concurrent
+    // responses. Only apply route metadata that can still be current.
     this.eventSeq = Math.max(this.eventSeq, r.accepted)
     this.pending = this.pending.filter((m) => m.seq > r.accepted)
     for (const e of r.events)
@@ -294,77 +450,103 @@ export class QMClient {
         this.ack = e.cursor
         this.callbacks.onEvent?.(e.from, e.event.data, e.cursor)
       }
-    if (r.generation < this.generation) return
-    if (r.generation !== this.generation) {
-      const old = this.path
-      const same =
-        this.members.length === r.members.length &&
-        this.members.every((s) => this.sources[s] === r.sources[s])
-      this.path = r.path
-      this.generation = r.generation
+    if (r.generation < this.generation || r.transport_generation < this.transportGeneration) return
+    const membership = this.generation !== r.generation
+    const changed = this.transportGeneration !== r.transport_generation
+    const old = this.path
+    this.generation = r.generation
+    this.transportGeneration = r.transport_generation
+    this.path = r.path
+    this.directAllowed = r.direct_allowed
+    if (membership) {
+      this.closeDirect()
+      this.triedDirect = false
       this.members = r.members
       for (const seat of this.received.keys()) {
         if (this.sources[seat] !== r.sources[seat]) this.received.delete(seat)
       }
       this.sources = r.sources
-      if (r.path === 'https') {
-        this.closeFast()
-        const { capacity, policy } = this.#auth!
-        this.plan =
-          policy === 'https'
-            ? []
-            : capacity !== 2 || policy === 'private'
-              ? ['quic']
-              : policy === 'relay_first'
-                ? ['quic', 'direct']
-                : ['direct', 'quic']
-        if (same && old !== 'https') this.plan = this.plan.slice(this.plan.indexOf(old) + 1)
-        if (r.members.length > 1) this.next()
-      } else if (this.attempt !== r.path) {
-        this.downgrade()
-      } else {
-        this.deadline = Date.now() + this.info.probe_ms * 2
-        this.ping = 0
-        this.echoes.clear()
-        this.report('online')
+      // A live relay is independent of who else joined or resumed.
+      if (this.relay) {
+        this.relay.nonce = ''
+        this.relay.ping = 0
       }
-      this.callbacks.onPath?.(r.path, r.generation)
+    }
+    if (changed) {
+      this.dropping = false
+      if (r.path === 'direct') this.closeRelay()
+      if (r.path === 'https') {
+        if (old === 'direct') this.closeDirect()
+        if (this.relay || old === 'quic') {
+          this.closeRelay()
+          this.retryAt = performance.now() + this.info.relay_retry_ms
+        }
+      }
+      const active = this.activeProbe()
+      if (active) {
+        active.deadline = performance.now() + 2 * this.info.probe_ms
+        active.nonce = ''
+        active.ping = 0
+        this.report('online')
+      } else if (this.path !== 'https') {
+        this.fallback(this.path === 'direct' ? 'direct_closed' : 'relay_closed')
+      }
+      if (this.rtc && r.path !== 'direct') this.rtc.voted = false
+      this.sample = sampleCounters()
+    }
+    if (membership || changed) {
+      this.callbacks.onPath?.(r.path, r.generation, this.transportGeneration)
       void this.flush()
     }
+    this.negotiate()
     const pc = this.pc
     if (r.signal && pc)
       void this.signal(pc, r.signal).catch(() => {
         if (this.pc === pc) this.failed('direct')
       })
-    for (const f of r.inputs)
-      if (f.generation === this.generation && this.path === 'https') this.input(f.from, f.input)
+    // The commit response may contain the last queued HTTPS sample.
+    for (const f of r.inputs) if (f.generation === this.generation) this.input(f.from, f.input)
   }
   private input(from: number, input: Message) {
-    if (!newer(input.seq, this.received.get(from) ?? 0)) return
+    if (
+      from === this.seat ||
+      !this.members.includes(from) ||
+      !newer(input.seq, this.received.get(from) ?? 0)
+    )
+      return
     this.received.set(from, input.seq)
     this.callbacks.onInput?.(from, input.data, input.seq)
   }
-  private closeFast() {
-    clearInterval(this.timer)
-    this.attempt = undefined
-    const pc = this.pc,
-      wt = this.wt
+  private closeDirect() {
+    const pc = this.pc
+    this.rtc = undefined
     this.pc = undefined
     this.channel = undefined
-    this.wt = undefined
-    this.writer = undefined
     pc?.close()
+  }
+  private closeRelay() {
+    const wt = this.wt
+    this.relay = undefined
+    this.wt = undefined
+    releaseDatagrams(this.reader, this.writer)
+    this.reader = undefined
+    this.writer = undefined
     try {
       wt?.close()
     } catch {}
   }
-  private downgrade() {
+  private activeProbe() {
+    return this.path === 'direct' ? this.rtc : this.path === 'quic' ? this.relay : undefined
+  }
+  private fallback(failure?: Failure) {
+    if (this.dropping) return
+    this.dropping = true
     const epoch = this.epoch,
-      generation = this.generation
+      transport = this.transportGeneration
     const retry = async () => {
-      while (epoch === this.epoch && generation === this.generation && this.path !== 'https') {
+      while (epoch === this.epoch && transport === this.transportGeneration) {
         try {
-          await this.exchange({ ready: 'https' })
+          await this.exchange({ ready: 'https', failure })
         } catch (e) {
           if (epoch === this.epoch) this.failure(e)
         }
@@ -373,93 +555,185 @@ export class QMClient {
     }
     void retry()
   }
-  private failed(p: Path) {
-    if (p !== this.attempt) return
-    this.closeFast()
-    this.report('transport-failed')
-    if (this.path !== 'https') this.downgrade()
-    else this.next()
+  private failed(p: Fast, reason?: Failure) {
+    if (p === 'direct') {
+      if (!this.rtc) return
+      this.closeDirect()
+      this.report('transport-failed')
+      if (this.path === 'direct') this.fallback(reason ?? 'direct_closed')
+      else {
+        void this.exchange({ failure: 'direct_failed' }).catch(() => {})
+        this.negotiate()
+      }
+    } else {
+      if (!this.relay) return
+      reason ??= !globalThis.WebTransport
+        ? 'unsupported'
+        : this.datagramError
+          ? 'datagram_setup'
+          : this.writer
+            ? 'relay_closed'
+            : 'handshake'
+      this.closeRelay()
+      this.retryAt = performance.now() + this.info.relay_retry_ms
+      this.report('transport-failed')
+      if (this.path !== 'direct') this.fallback(reason)
+    }
   }
-  private next() {
-    const p = this.plan.shift()
-    if (!p) return
-    this.attempt = p
-    this.voted = false
-    this.ping = 0
-    this.nonce = ''
-    this.echoes.clear()
-    this.deadline = Date.now() + this.info.transition_ms
-    this.timer = setInterval(() => this.tick(), Math.min(250, this.info.heartbeat_ms))
-    const gen = this.generation,
-      epoch = this.epoch
-    void (p === 'direct' ? this.direct() : this.quic()).catch(() => {
-      if (this.generation === gen && epoch === this.epoch) this.failed(p)
-    })
-  }
-  private tick() {
-    if (!this.attempt) return
-    const t = Date.now()
-    if (t > this.deadline) {
-      this.failed(this.attempt)
+  private negotiate() {
+    if (!this.#auth || !this.generation || this.path === 'direct' || this.dropping) return
+    if (!this.quicEnabled && this.relay) {
+      this.fallback()
       return
     }
-    if (!this.writer && this.channel?.readyState !== 'open') return
-    if (
-      !this.ping ||
-      (this.echoes.size === this.members.length - 1 && t - this.ping >= this.info.heartbeat_ms)
-    ) {
-      this.ping = t
-      this.nonce = crypto.randomUUID()
-      this.echoes.clear()
+    if (!this.directAllowed && this.rtc) this.closeDirect()
+    if (this.directAllowed && !this.triedDirect) {
+      this.triedDirect = true
+      const attempt = (this.rtc = this.probe())
+      void this.direct().catch(() => {
+        if (this.rtc === attempt) this.failed('direct')
+      })
     }
-    if (this.echoes.size < this.members.length - 1)
-      this.write({ kind: 'probe', nonce: this.nonce, generation: this.generation })
+    if (
+      this.path !== 'https' ||
+      this.rtc ||
+      this.relay ||
+      !this.quicEnabled ||
+      this.#auth.policy === 'https' ||
+      performance.now() < this.retryAt
+    )
+      return
+    const attempt = (this.relay = this.probe())
+    void this.quic(attempt).catch(() => {
+      if (this.relay === attempt) this.failed('quic')
+    })
   }
-  private write(packet: Packet) {
-    const text = JSON.stringify(packet)
-    if (this.channel?.readyState === 'open') {
+  private probe(): Probe {
+    return {
+      deadline: performance.now() + this.info.transition_ms,
+      ping: 0,
+      nonce: '',
+      voted: false,
+    }
+  }
+  private tick() {
+    this.negotiate()
+    const now = performance.now()
+    for (const path of ['direct', 'quic'] as const) {
+      const probe = path === 'direct' ? this.rtc : this.relay
+      if (!probe) continue
+      if (now > probe.deadline) {
+        this.failed(
+          path,
+          this.path === path
+            ? 'heartbeat_timeout'
+            : path === 'direct'
+              ? 'direct_failed'
+              : this.writer
+                ? 'probe_timeout'
+                : 'handshake',
+        )
+        continue
+      }
+      if (
+        (path === 'direct' ? this.channel?.readyState !== 'open' : !this.writer) ||
+        (path === 'quic' && probe.voted && this.path !== 'quic') ||
+        (probe.ping && now - probe.ping < this.info.heartbeat_ms)
+      )
+        continue
+      if (this.path === 'direct' && path === 'direct') {
+        if (probe.nonce) this.sample.lost++
+        this.sample.sent++
+      }
+      probe.ping = now
+      probe.nonce = crypto.randomUUID()
+      this.write({ kind: 'probe', nonce: probe.nonce, generation: this.generation }, path)
+    }
+    // Measure idle HTTPS and publish direct heartbeat samples without
+    // including long-poll wait time in the reported latency.
+    if (
+      this.generation &&
+      this.path !== 'quic' &&
+      !this.sampling &&
+      now - this.lastSample >= Math.max(1000, this.info.heartbeat_ms)
+    ) {
+      const epoch = this.epoch
+      this.sampling = true
+      this.lastSample = now
+      void this.exchange({})
+        .catch(() => {})
+        .finally(() => {
+          if (epoch === this.epoch) this.sampling = false
+        })
+    }
+  }
+  private write(packet: Packet, path = this.path) {
+    if (path === 'direct' && this.channel?.readyState === 'open') {
       if (this.channel.bufferedAmount > this.info.frame_bytes * 2) return false
       try {
+        const text = JSON.stringify(packet)
         this.channel.send(text)
+        if (this.path === 'direct') this.sample.peer_tx_bytes += encoder.encode(text).length
         return true
       } catch {
         return false
       }
     }
     const writer = this.writer
-    if (!writer || (writer.desiredSize ?? 0) <= 0) return false
+    if (
+      path !== 'quic' ||
+      !writer ||
+      writer.desiredSize == null ||
+      writer.desiredSize <= (packet.kind === 'input' ? 0 : -2)
+    )
+      return false
+    const text = JSON.stringify({ ...packet, transport_generation: this.transportGeneration })
     void writer.write(encoder.encode(text)).catch(() => {
       if (writer === this.writer) this.failed('quic')
     })
     return true
   }
-  private packet(packet: Packet, from: number, path: Path) {
-    if (packet.generation !== this.generation || !this.members.includes(from) || from === this.seat)
+  private packet(packet: Packet, from: number, path: Fast) {
+    if (
+      packet.generation !== this.generation ||
+      (path === 'quic' && packet.transport_generation !== this.transportGeneration)
+    )
       return
     if (packet.kind === 'input' && packet.input && this.path === path)
       this.input(from, packet.input)
-    if (packet.kind === 'probe')
-      this.write({ kind: 'echo', nonce: packet.nonce, generation: this.generation })
-    if (packet.kind === 'echo' && packet.nonce === this.nonce && !this.echoes.has(from)) {
-      this.echoes.add(from)
-      if (this.echoes.size === this.members.length - 1) {
-        this.callbacks.onLatency?.(Date.now() - this.ping, path)
-        if (this.path === path) this.deadline = Date.now() + this.info.probe_ms * 2
-        else if (!this.voted) {
-          this.voted = true
-          void this.exchange({ ready: path }).catch(() => {
-            if (this.attempt === path) this.voted = false
-          })
-        }
-      }
+    if (
+      packet.kind === 'probe' &&
+      path === 'direct' &&
+      typeof packet.nonce === 'string' &&
+      packet.nonce.length <= 96
+    )
+      this.write({ kind: 'echo', nonce: packet.nonce, generation: this.generation }, path)
+    const probe = path === 'quic' ? this.relay : this.rtc
+    if (packet.kind !== 'echo' || !probe?.nonce || packet.nonce !== probe.nonce) return
+    probe.nonce = ''
+    const rtt = performance.now() - probe.ping
+    this.callbacks.onLatency?.(rtt, path)
+    if (this.path === path) {
+      probe.deadline = performance.now() + this.info.probe_ms * 2
+      if (path === 'quic')
+        this.write({ kind: 'echo', generation: this.generation, challenge: packet.challenge }, path)
+      else this.sample.rtt_ms = Math.round(rtt)
+    } else if (!probe.voted) {
+      probe.voted = true
+      void this.exchange({ ready: path, proof: path === 'quic' ? packet.challenge : undefined })
+        .catch(() => {
+          probe.voted = false
+        })
+        .finally(() => {
+          if (path === 'quic' && this.path !== 'quic') probe.voted = false
+        })
     }
   }
-  private async quic() {
-    const generation = this.generation
+  private async quic(attempt: Probe) {
+    this.datagramError = undefined
     if (!globalThis.WebTransport) throw Error('unavailable')
     const { ticket } = await this.exchange({ ticket: true })
-    if (!ticket || this.attempt !== 'quic' || generation !== this.generation)
-      throw Error('obsolete')
+    if (!ticket || this.relay !== attempt) throw Error('obsolete')
     const hash = this.callbacks.certificateHash
     const wt = (this.wt = new WebTransport(this.info.transport, {
       requireUnreliable: true,
@@ -470,22 +744,40 @@ export class QMClient {
     }
     void wt.closed.then(end, end)
     await wt.ready
+    if (this.wt !== wt) return
     const stream = await wt.createBidirectionalStream()
+    if (this.wt !== wt) return
     const tx = stream.writable.getWriter()
     const bytes = encoder.encode(ticket)
     const frame = new Uint8Array(bytes.length + 2)
     new DataView(frame.buffer).setUint16(0, bytes.length)
     frame.set(bytes, 2)
-    await tx.write(frame)
-    await tx.close()
-    const { value } = await stream.readable.getReader().read()
-    if (this.wt !== wt || value?.[0] !== 49) throw Error('auth failed')
-    this.writer = wt.datagrams.writable.getWriter()
-    const reader = wt.datagrams.readable.getReader()
+    try {
+      await tx.write(frame)
+      await tx.close()
+    } finally {
+      tx.releaseLock()
+    }
+    if (this.wt !== wt) return
+    const rx = stream.readable.getReader()
+    try {
+      const { value } = await rx.read()
+      if (this.wt !== wt) return
+      if (value?.length !== 1 || value[0] !== 49) throw Error('auth failed')
+    } finally {
+      rx.releaseLock()
+    }
+    const streams = openDatagrams(wt)
+    if (streams.error) {
+      this.datagramError = streams.error
+      throw Error(streams.error)
+    }
+    const reader = (this.reader = streams.reader)
+    this.writer = streams.writer
     const decoder = new TextDecoder()
     while (this.wt === wt) {
       const { value, done } = await reader.read()
-      if (done) break
+      if (done || this.wt !== wt) break
       const d = JSON.parse(decoder.decode(value)) as Packet
       this.packet(d, d.from!, 'quic')
     }
@@ -514,6 +806,9 @@ export class QMClient {
         if (this.pc !== pc || typeof e.data !== 'string' || e.data.length > this.info.frame_bytes)
           return
         try {
+          const size = encoder.encode(e.data).length
+          if (size > this.info.frame_bytes) return
+          if (this.path === 'direct') this.sample.peer_rx_bytes += size
           this.packet(JSON.parse(e.data), 1 - this.seat!, 'direct')
         } catch {}
       }
@@ -539,7 +834,11 @@ export class QMClient {
           }
         }
       })
+    const transport = this.transportGeneration
     if (pc === this.pc) await this.exchange({ signal: pc.localDescription })
+    // A parallel solo relay may have committed during ICE gathering.
+    if (pc === this.pc && this.path !== 'direct' && transport !== this.transportGeneration)
+      await this.exchange({ signal: pc.localDescription })
   }
   private async signal(pc: RTCPeerConnection, s: RTCSessionDescriptionInit) {
     if ((this.seat === 0 ? 'answer' : 'offer') !== s.type || pc.remoteDescription) return

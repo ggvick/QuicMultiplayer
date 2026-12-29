@@ -2,11 +2,13 @@
 //! never across an await. Times supplied by the host are Unix milliseconds.
 mod limits;
 mod observe;
+mod routing;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use limits::*;
 use qm_protocol::{Error::*, *};
+use routing::Transport;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
@@ -32,8 +34,8 @@ struct Player {
     auth: Credentials,
     origin: String,
     last: u64,
-    ticket: Option<Pass>,
-    link: Option<String>,
+    route: Transport,
+    notify: watch::Sender<()>,
     accepted: u64,
     cursor: u64,
     delivered: u64,
@@ -42,22 +44,13 @@ struct Player {
     last_input: u64,
     inputs: HashMap<Seat, Frame>,
     signal: Option<Value>,
-    vote: Option<(Path, u64)>,
-    probe: String,
-    echoes: HashSet<Seat>,
-    probed: u64,
 }
 impl Player {
     fn active(&self, t: u64, l: &Limits) -> bool {
         self.auth.expires > t && self.last + l.reconnect_s * 1000 > t
     }
-    fn reset(&mut self) {
-        self.vote = None;
-        self.inputs.clear();
-        self.signal = None;
-        self.echoes.clear();
-        self.probed = 0;
-        self.probe.clear();
+    fn wake(&self) {
+        self.notify.send_replace(());
     }
 }
 struct Room {
@@ -70,22 +63,12 @@ struct Room {
     invites: HashMap<Seat, Pass>,
     grants: HashMap<Seat, Pass>,
     generation: u64,
-    path: Path,
-    notify: watch::Sender<()>,
 }
 impl Room {
     fn wake(&self) {
-        self.notify.send_replace(());
-    }
-    fn switch(&mut self, path: Path, reason: &'static str) {
-        self.reason = reason;
-        self.path = path;
-        self.generation += 1;
-        for p in self.players.values_mut() {
-            p.reset();
-            p.ticket = None;
+        for p in self.players.values() {
+            p.wake();
         }
-        self.wake();
     }
     fn sweep(&mut self, t: u64, l: &Limits) {
         self.invites.retain(|_, v| v.until > t);
@@ -94,7 +77,22 @@ impl Room {
         self.players.retain(|_, p| p.active(t, l));
         if self.players.len() != n {
             self.last = t;
-            self.switch(Path::Https, "inactive seat");
+            self.membership("inactive seat");
+        }
+        let mut expired = false;
+        for p in self.players.values_mut() {
+            if p.route.link.as_ref().is_some_and(|link| link.deadline <= t) {
+                let reason = if p.route.path == Path::Quic {
+                    Failure::HeartbeatTimeout
+                } else {
+                    Failure::ProbeTimeout
+                };
+                p.route.fallback(Some(reason));
+                expired = true;
+            }
+        }
+        if expired {
+            self.wake();
         }
     }
 }
@@ -125,12 +123,12 @@ pub struct Core {
     last_rate: (u64, u64),
 }
 pub enum Reply {
-    Data(Snapshot),
+    Data(Box<Snapshot>, Vec<Relay>),
     Wait(watch::Receiver<()>, OwnedSemaphorePermit),
     Left,
 }
 pub struct Relay {
-    pub targets: Vec<String>,
+    pub target: String,
     pub packet: Downlink,
 }
 #[derive(Clone, Copy)]
@@ -263,7 +261,7 @@ impl Core {
             Session(_) => player.is_some_and(|p| p.auth.session == token),
             Resume(_) => player.is_some_and(|p| p.auth.resume == token),
             Ticket(_) => player
-                .and_then(|p| p.ticket.as_ref())
+                .and_then(|p| p.route.ticket.as_ref())
                 .is_some_and(valid_pass),
         };
         ok.then_some((key, seat)).ok_or(Denied)
@@ -356,8 +354,6 @@ impl Core {
                         invites: HashMap::new(),
                         grants: HashMap::new(),
                         generation: 1,
-                        path: Path::Https,
-                        notify: watch::channel(()).0,
                     },
                 );
                 Receipt::Room { room: id }
@@ -371,7 +367,7 @@ impl Core {
                 r.invites.remove(seat);
                 r.grants.remove(seat);
                 if r.players.remove(seat).is_some() {
-                    r.switch(Path::Https, "kick");
+                    r.membership("kick");
                 }
                 Receipt::Done { ok: true }
             }
@@ -471,8 +467,11 @@ impl Core {
                 auth: auth.clone(),
                 origin: origin.into(),
                 last: t,
-                ticket: None,
-                link: None,
+                route: Transport {
+                    generation: 1,
+                    ..Default::default()
+                },
+                notify: watch::channel(()).0,
                 accepted: 0,
                 cursor: 0,
                 delivered: 0,
@@ -481,13 +480,9 @@ impl Core {
                 last_input: 0,
                 inputs: HashMap::new(),
                 signal: None,
-                vote: None,
-                probe: String::new(),
-                echoes: HashSet::new(),
-                probed: 0,
             },
         );
-        r.switch(Path::Https, "join");
+        r.membership("join");
         Ok(auth)
     }
     pub fn resume(&mut self, resume: &str, origin: &str, t: u64) -> Result<Credentials> {
@@ -501,11 +496,10 @@ impl Core {
         p.auth.input_seq = p.last_input;
         p.input_epoch = r.generation + 1;
         p.last = t;
-        p.ticket = None;
-        p.link = None;
+        p.route.fallback(None);
         let auth = p.auth.clone();
         r.reconnects += 1;
-        r.switch(Path::Https, "resume");
+        r.membership("resume");
         Ok(auth)
     }
     pub fn exchange(&mut self, x: Exchange, origin: &str, t: u64) -> Result<Reply> {
@@ -519,7 +513,13 @@ impl Core {
         .into_iter()
         .filter(|yes| *yes)
         .count();
-        if controls > 1 || (controls == 1 && (!x.events.is_empty() || x.input.is_some())) {
+        let batch = !x.events.is_empty() || x.input.is_some();
+        if controls > 1
+            || (controls == 1 && batch)
+            || (x.proof.is_some() && x.ready != Some(Path::Quic))
+            || (x.failure.is_some() && (batch || (controls == 1 && x.ready != Some(Path::Https))))
+            || x.sample.is_some_and(|sample| sample.lost > sample.sent)
+        {
             return Err(Invalid);
         }
         if x.input
@@ -536,7 +536,7 @@ impl Core {
         let p = r.players.get_mut(&s).ok_or(Denied)?;
         if x.leave {
             r.players.remove(&s);
-            r.switch(Path::Https, "leave");
+            r.membership("leave");
             return Ok(Reply::Left);
         }
         if x.ack > p.delivered {
@@ -568,7 +568,7 @@ impl Core {
             r.players
                 .retain(|seat, q| *seat == s || q.events.len() as u64 + end - start <= l.queue);
             if n != r.players.len() {
-                r.switch(Path::Https, "queue overflow")
+                r.membership("queue overflow")
             }
             for (seat, q) in &mut r.players {
                 if *seat == s {
@@ -592,93 +592,35 @@ impl Core {
             }
             r.wake();
         }
-        let current = x.generation == r.generation;
+        let p = &r.players[&s];
+        let current = x.generation == r.generation && x.transport_generation == p.route.generation;
         let mut ticket = None;
+        let mut sends = vec![];
         if current {
-            if x.ticket && policy != Policy::Https && r.path == Path::Https {
+            if x.ticket {
+                if policy == Policy::Https || p.route.path != Path::Https {
+                    return Err(Denied);
+                }
                 let value = token(&k, s);
-                r.players.get_mut(&s).unwrap().ticket = Some(Pass {
+                r.players.get_mut(&s).unwrap().route.ticket = Some(Pass {
                     value: value.clone(),
                     until: t + l.grant_s * 1000,
                     origin: origin.into(),
                 });
                 ticket = Some(value);
             }
-            if let Some(signal) = x.signal {
-                if !matches!(policy, Policy::DirectFirst | Policy::RelayFirst)
-                    || r.capacity != 2
-                    || r.players.len() != 2
-                    || r.path != Path::Https
-                    || signal.get("type").and_then(Value::as_str)
-                        != Some(if s == 0 { "offer" } else { "answer" })
-                    || !signal["sdp"].is_string()
-                {
-                    return Err(Denied);
-                }
-                for (seat, q) in &mut r.players {
-                    if *seat != s {
-                        q.signal = Some(signal.clone())
-                    }
-                }
-                r.wake();
-            }
+            r.negotiate(s, &x, policy, t, l)?;
             if let Some(input) = x.input
-                && r.path == Path::Https
+                && r.players[&s].route.path == Path::Https
             {
-                let p = r.players.get_mut(&s).unwrap();
-                if newer(input.seq, p.last_input) {
-                    p.last_input = input.seq;
-                    for (seat, q) in &mut r.players {
-                        if *seat != s {
-                            q.inputs.insert(
-                                s,
-                                Frame {
-                                    generation: r.generation,
-                                    from: s,
-                                    member: member.clone(),
-                                    input: input.clone(),
-                                },
-                            );
-                        }
-                    }
-                    r.wake();
-                }
-            }
-            if let Some(path) = x.ready {
-                if path == Path::Https {
-                    r.players.get_mut(&s).unwrap().vote = None;
-                    if r.path != path {
-                        r.switch(path, "peer requested fallback")
-                    }
-                } else if r.path == Path::Https && r.players.len() > 1 {
-                    let p = r.players.get_mut(&s).unwrap();
-                    match path {
-                        Path::Direct
-                            if r.capacity != 2
-                                || !matches!(policy, Policy::DirectFirst | Policy::RelayFirst) =>
-                        {
-                            return Err(Denied);
-                        }
-                        Path::Quic
-                            if policy == Policy::Https
-                                || p.link.is_none()
-                                || p.probed == 0
-                                || p.probed + l.transition_ms < t =>
-                        {
-                            return Err(Denied);
-                        }
-                        _ => {}
-                    }
-                    p.vote = Some((path, t + l.transition_ms));
-                    if r.players.values().all(|q| {
-                        q.vote.is_some_and(|(v, d)| v == path && d > t)
-                            && (path != Path::Quic || q.link.is_some())
-                    }) {
-                        r.switch(path, "unanimous probes");
-                    }
-                }
+                // An HTTPS retry can carry reliable events and a duplicate input.
+                sends = match r.route_input(s, input) {
+                    Err(Stale) => Vec::new(),
+                    result => result?,
+                };
             }
         }
+        let direct_allowed = r.direct_allowed(policy);
         let members = r.players.keys().copied().collect();
         // Keep input high water marks across path switches. New senders and
         // resumed browsers receive their own sequence space.
@@ -696,7 +638,7 @@ impl Core {
             && ticket.is_none()
         {
             return Ok(Reply::Wait(
-                r.notify.subscribe(),
+                p.notify.subscribe(),
                 p.poll.clone().try_acquire_owned().map_err(|_| Limited)?,
             ));
         }
@@ -704,116 +646,22 @@ impl Core {
         if let Some(e) = events.last() {
             p.delivered = p.delivered.max(e.cursor);
         }
-        Ok(Reply::Data(Snapshot {
-            generation: r.generation,
-            path: r.path,
-            members,
-            sources,
-            events,
-            inputs: p.inputs.drain().map(|(_, v)| v).collect(),
-            accepted: p.accepted,
-            signal: p.signal.take(),
-            ticket,
-        }))
-    }
-    pub fn attach(&mut self, ticket: &str, origin: &str, t: u64) -> Result<()> {
-        let (k, s) = self.identify(Bearer::Ticket(ticket), origin, t)?;
-        let r = self.rooms.get_mut(&k).ok_or(Denied)?;
-        let p = r.players.get_mut(&s).ok_or(Denied)?;
-        p.ticket = None;
-        p.link = Some(ticket.into());
-        p.reset();
-        Ok(())
-    }
-    pub fn linked(&self, link: &str, t: u64) -> bool {
-        let Ok((k, s)) = locate(link) else {
-            return false;
-        };
-        self.rooms
-            .get(&k)
-            .and_then(|r| r.players.get(&s))
-            .is_some_and(|p| p.link.as_deref() == Some(link) && p.active(t, &self.limits))
-    }
-    pub fn detach(&mut self, link: &str) {
-        if let Ok((k, s)) = locate(link)
-            && let Some(r) = self.rooms.get_mut(&k)
-            && let Some(p) = r.players.get_mut(&s)
-            && p.link.as_deref() == Some(link)
-        {
-            p.link = None;
-            p.vote = None;
-            if r.path == Path::Quic {
-                r.switch(Path::Https, "relay detached")
-            }
-        }
-    }
-    pub fn relay(&mut self, link: &str, d: Datagram, t: u64) -> Result<Relay> {
-        let (k, s) = locate(link)?;
-        let r = self.rooms.get_mut(&k).ok_or(Denied)?;
-        r.sweep(t, &self.limits);
-        let count = r.players.len();
-        let p = r
-            .players
-            .get_mut(&s)
-            .filter(|p| p.link.as_deref() == Some(link))
-            .ok_or(Denied)?;
-        let gen_id = r.generation;
-        let packet = match d {
-            Datagram::Input { generation, input }
-                if generation == gen_id
-                    && r.path == Path::Quic
-                    && newer(input.seq, p.last_input) =>
-            {
-                p.last_input = input.seq;
-                Downlink::Input {
-                    generation,
-                    input,
-                    from: s,
-                    member: p.auth.member.clone(),
-                }
-            }
-            Datagram::Probe { generation, nonce } if generation == gen_id && valid_id(&nonce) => {
-                if p.probe != nonce {
-                    p.probe = nonce.clone();
-                    p.echoes.clear();
-                }
-                Downlink::Probe {
-                    generation,
-                    nonce,
-                    from: s,
-                }
-            }
-            Datagram::Echo { generation, nonce } if generation == gen_id && valid_id(&nonce) => {
-                let (_, q) = r
-                    .players
-                    .iter_mut()
-                    .find(|(seat, q)| **seat != s && q.probe == nonce)
-                    .ok_or(Stale)?;
-                q.echoes.insert(s);
-                if q.echoes.len() + 1 == count {
-                    q.probed = t
-                }
-
-                return Ok(Relay {
-                    targets: q.link.iter().cloned().collect(),
-                    packet: Downlink::Echo {
-                        generation,
-                        nonce,
-                        from: s,
-                    },
-                });
-            }
-            _ => return Err(Stale),
-        };
-        Ok(Relay {
-            packet,
-            targets: r
-                .players
-                .iter()
-                .filter(|(seat, _)| **seat != s)
-                .filter_map(|(_, q)| q.link.clone())
-                .collect(),
-        })
+        Ok(Reply::Data(
+            Box::new(Snapshot {
+                generation: r.generation,
+                path: p.route.path,
+                transport_generation: p.route.generation,
+                direct_allowed,
+                members,
+                sources,
+                events,
+                inputs: p.inputs.drain().map(|(_, v)| v).collect(),
+                accepted: p.accepted,
+                signal: p.signal.take(),
+                ticket,
+            }),
+            sends,
+        ))
     }
 }
 fn size<T: serde::Serialize>(v: &T) -> u64 {

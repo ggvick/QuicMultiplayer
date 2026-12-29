@@ -63,7 +63,7 @@ for alternate in (False, True):
                 QM_HTTP_BIND="0.0.0.0:14080",
                 QM_QUIC_BIND="0.0.0.0:15443",
                 QM_HTTPS_URL="https://different.test:12443",
-                QM_WT_URL="https://different.test:16443/v1/transport",
+                QM_WT_URL="https://different.test:16443/v2/transport",
             )
         rendered = json.loads(
             subprocess.check_output(
@@ -117,7 +117,7 @@ for alternate in (False, True):
                 and v["QM_QUIC_BIND"] == "0.0.0.0:15443"
             )
             assert v["QM_HTTPS_URL"] == "https://different.test:12443"
-            assert v["QM_WT_URL"] == "https://different.test:16443/v1/transport"
+            assert v["QM_WT_URL"] == "https://different.test:16443/v2/transport"
             if not local:
                 assert v["QM_TRUSTED_CIDRS"] == "172.29.52.9/32"
             if "traefik" in path:
