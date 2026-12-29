@@ -31,6 +31,19 @@ async function run(engine, mode, count, blocked = false) {
         await page.addInitScript(() =>
           Object.defineProperty(globalThis, 'WebTransport', { value: undefined }),
         )
+      // Exercise both native WebTransport implementations in the same room.
+      // Only hide API surface. Keep authentication and datagram I/O real.
+      if (mode === 'guest')
+        await page.addInitScript((modern) => {
+          const proto = WebTransportDatagramDuplexStream.prototype
+          if (modern) {
+            Object.defineProperty(proto, 'writable', {
+              get() {
+                throw Error('legacy writer accessed')
+              },
+            })
+          } else Object.defineProperty(proto, 'createWritable', { value: undefined })
+        }, i === 0)
       await page.goto(origin)
       const { invite } = await sdk.invite(room, i)
       const { grant } = await sdk.joinRoom(room, i, invite, origin)
@@ -107,12 +120,35 @@ async function run(engine, mode, count, blocked = false) {
         q.sendEvent('during')
       })
       await path('quic')
+      await b.evaluate(() => q.sendInput('reverse'))
+      await a.waitForFunction(() => log.inputs.some(([p, d]) => p === 'quic' && d === 'reverse'))
+      for (const p of pages) {
+        assert.equal(await p.evaluate(() => q.lastDatagramError), undefined)
+        await p.evaluate(() => {
+          window.oldReadable = q.wt.datagrams.readable
+          window.oldWriter = q.writer
+        })
+      }
       assert.equal(
         await b.evaluate(() => log.inputs.some(([, data]) => data === 'duplicate')),
         false,
       )
       await a.evaluate(() => q.wt.close())
       await path('https')
+      for (const p of pages) {
+        assert.equal(
+          await p.evaluate(() => {
+            try {
+              void oldWriter.desiredSize
+              return false
+            } catch (e) {
+              return e instanceof TypeError && !oldReadable.locked && !q.reader && !q.writer
+            }
+          }),
+          true,
+        )
+      }
+      console.log('Modern and legacy clients exchanged QUIC input both ways and released streams')
     }
     await a.evaluate(() => q.sendEvent('after'))
     await b.waitForFunction(() => log.events.includes('after'))

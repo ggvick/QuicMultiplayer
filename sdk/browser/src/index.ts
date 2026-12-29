@@ -53,6 +53,71 @@ type Packet = {
 }
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 const encoder = new TextEncoder()
+export type DatagramFailure =
+  'Reliable only' | 'No readable' | 'No writable' | 'Reader init' | 'Writer init'
+
+// Keep this module standalone for games serving the compiled SDK as one file.
+// The shipped DOM typings still describe only the older datagram interface.
+function releaseDatagrams(
+  reader?: ReadableStreamDefaultReader<Uint8Array>,
+  writer?: WritableStreamDefaultWriter<Uint8Array>,
+) {
+  // Stop pending reads and discard stale inputs. Never wait on a dead network
+  // before releasing the stream locks or trying the next transport.
+  if (reader) {
+    try {
+      void reader.cancel().catch(() => {})
+    } catch {}
+    reader.releaseLock()
+  }
+  if (writer) {
+    try {
+      void writer.abort().catch(() => {})
+    } catch {}
+    writer.releaseLock()
+  }
+}
+
+function openDatagrams(wt: WebTransport & { reliability?: string }) {
+  let failure: DatagramFailure = 'No readable'
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  try {
+    if (wt.reliability === 'reliable-only') return { error: 'Reliable only' as const }
+    const datagrams = wt.datagrams as WebTransportDatagramDuplexStream & {
+      createWritable?: () => WritableStream<Uint8Array>
+      incomingMaxBufferedDatagrams?: number
+      outgoingMaxBufferedDatagrams?: number
+    }
+    const readable = datagrams?.readable
+    if (typeof readable?.getReader !== 'function') return { error: failure }
+    for (const [direction, limit] of [
+      ['incoming', 16],
+      ['outgoing', 3],
+    ] as const) {
+      const size = `${direction}MaxBufferedDatagrams` as const
+      const legacy = `${direction}HighWaterMark` as const
+      try {
+        if (size in datagrams) datagrams[size] = limit
+        else if (legacy in datagrams) datagrams[legacy] = limit
+      } catch {
+        /* Buffer hints are optional. */
+      }
+    }
+    failure = 'Writer init'
+    const modern = typeof datagrams.createWritable === 'function'
+    const writable = modern ? datagrams.createWritable!() : datagrams.writable
+    if (typeof writable?.getWriter !== 'function') return { error: 'No writable' as const }
+    failure = 'Reader init'
+    reader = readable.getReader()
+    failure = 'Writer init'
+    const writer = writable.getWriter()
+    return { reader, writer, api: modern ? 'createWritable' : 'writable' }
+  } catch {
+    releaseDatagrams(reader)
+    return { error: failure }
+  }
+}
+
 export function newer(seq: number, last: number) {
   return Number.isSafeInteger(seq) && seq > last
 }
@@ -87,7 +152,9 @@ export class QMClient {
   private pc?: RTCPeerConnection
   private channel?: RTCDataChannel
   private wt?: WebTransport
+  private reader?: ReadableStreamDefaultReader<Uint8Array>
   private writer?: WritableStreamDefaultWriter<Uint8Array>
+  private datagramError?: DatagramFailure
   private timer?: ReturnType<typeof setInterval>
   private deadline = 0
   private nonce = ''
@@ -104,6 +171,10 @@ export class QMClient {
   }
   get activePath() {
     return this.path
+  }
+  /** Sanitized reason for a failed datagram setup, cleared at the next QUIC attempt. */
+  get lastDatagramError() {
+    return this.datagramError
   }
   get seat() {
     return this.#auth?.seat
@@ -134,6 +205,7 @@ export class QMClient {
   }
   async connect(grant: string) {
     if (this.#auth) throw Error('already connected')
+    this.datagramError = undefined
     this.info = await this.request<Info>('info')
     this.ack = this.eventSeq = this.inputSeq = 0
     this.pending = []
@@ -352,6 +424,8 @@ export class QMClient {
     this.pc = undefined
     this.channel = undefined
     this.wt = undefined
+    releaseDatagrams(this.reader, this.writer)
+    this.reader = undefined
     this.writer = undefined
     pc?.close()
     try {
@@ -427,7 +501,13 @@ export class QMClient {
       }
     }
     const writer = this.writer
-    if (!writer || (writer.desiredSize ?? 0) <= 0) return false
+    // Leave two bounded control slots for peer probes and echoes under load.
+    if (
+      !writer ||
+      writer.desiredSize == null ||
+      writer.desiredSize <= (packet.kind === 'input' ? 0 : -2)
+    )
+      return false
     void writer.write(encoder.encode(text)).catch(() => {
       if (writer === this.writer) this.failed('quic')
     })
@@ -455,6 +535,7 @@ export class QMClient {
     }
   }
   private async quic() {
+    this.datagramError = undefined
     const generation = this.generation
     if (!globalThis.WebTransport) throw Error('unavailable')
     const { ticket } = await this.exchange({ ticket: true })
@@ -470,22 +551,40 @@ export class QMClient {
     }
     void wt.closed.then(end, end)
     await wt.ready
+    if (this.wt !== wt) return
     const stream = await wt.createBidirectionalStream()
+    if (this.wt !== wt) return
     const tx = stream.writable.getWriter()
     const bytes = encoder.encode(ticket)
     const frame = new Uint8Array(bytes.length + 2)
     new DataView(frame.buffer).setUint16(0, bytes.length)
     frame.set(bytes, 2)
-    await tx.write(frame)
-    await tx.close()
-    const { value } = await stream.readable.getReader().read()
-    if (this.wt !== wt || value?.[0] !== 49) throw Error('auth failed')
-    this.writer = wt.datagrams.writable.getWriter()
-    const reader = wt.datagrams.readable.getReader()
+    try {
+      await tx.write(frame)
+      await tx.close()
+    } finally {
+      tx.releaseLock()
+    }
+    if (this.wt !== wt) return
+    const rx = stream.readable.getReader()
+    try {
+      const { value } = await rx.read()
+      if (this.wt !== wt) return
+      if (value?.length !== 1 || value[0] !== 49) throw Error('auth failed')
+    } finally {
+      rx.releaseLock()
+    }
+    const streams = openDatagrams(wt)
+    if (streams.error) {
+      this.datagramError = streams.error
+      throw Error(streams.error)
+    }
+    const reader = (this.reader = streams.reader)
+    this.writer = streams.writer
     const decoder = new TextDecoder()
     while (this.wt === wt) {
       const { value, done } = await reader.read()
-      if (done) break
+      if (done || this.wt !== wt) break
       const d = JSON.parse(decoder.decode(value)) as Packet
       this.packet(d, d.from!, 'quic')
     }

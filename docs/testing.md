@@ -32,6 +32,8 @@ Each browser suite creates fresh rooms using the server SDK. The two-player case
 
 The smoke test runs shell-free health and status checks on the distroless image. A disposable Node test client shares its isolated loopback network. It mounts a disposable volume with the TLS pair and registry read-only, transfers test code and signing credentials only to the client, checks health and the configured UID/read-only flags, runs two-player exchanges and races, checks successful SIGTERM drain and removes the test containers and volume. No ports are published. The client image is `node:24-bookworm-slim`. Docker access must already work through Docker or noninteractive sudo. No browser runs inside the production image. Set `TEST_IMAGE` to use another locally built QM tag for smoke and topology tests.
 
+During the two-player relay test, one browser profile exposes only the modern datagram factory and the other only the legacy outgoing property. Both send distinct inputs through the real relay. After the transition to HTTPS, the suite checks that the SDK released both streams. Four-player tests keep native API detection intact.
+
 ## Rotation and Docker integration
 
 Run the native and rotation suites sequentially from a clean shell. The local browser contexts allow the disposable HTTPS certificate and use its explicit WebTransport pin. Separate Rust and Node clients use trusted test CA roots. None of these tests requires real operator files, ACME accounts or DNS.

@@ -65,6 +65,10 @@ Fetch the first snapshot with `{"session":"<session>","generation":0}`. For exam
 
 ## Direct and relay negotiation
 
+The browser SDK requests unreliable transport. After ticket authentication, it uses the default reader on `datagrams.readable` and prefers `datagrams.createWritable()`, with `datagrams.writable` on older implementations. Peers can use different interfaces. The SDK requests receive and send queue limits of 16 and 3 datagrams when supported. Backpressure stops new input writes while allowing two bounded control slots for probes and echoes. Closing a candidate cancels pending reads, aborts pending writes and releases its stream locks.
+
+Read `client.lastDatagramError` on `transport-failed` for a sanitized setup reason. Values are `Reliable only`, `No readable`, `No writable`, `Reader init` or `Writer init`. It is undefined before setup fails and resets on the next QUIC attempt or fresh connection. No browser exception text is exposed.
+
 HTTPS works immediately. Membership changes or resume move the room to a new HTTPS generation. Two-seat `direct_first` tries RTC then QUIC. `relay_first` reverses the order. `private` permits QUIC and HTTPS only. `https` stays on HTTPS. Larger rooms skip RTC. While negotiating, continue regular HTTPS traffic.
 
 1. Seat 0 creates `qm-input` with `ordered:false,maxRetransmits:0`. It posts `signal:{"type":"offer","sdp":"<local SDP>"}` on exchange. Seat 1 responds with an answer. The browser collects candidates up to its probe timeout. There is no TURN. Both peers probe the channel and echo nonces.
