@@ -117,10 +117,12 @@ The same routing rules apply to every other occupied seat, including larger room
 
 | Game policy | Selection |
 | --- | --- |
-| `direct_first` | Prefer coordinated RTC once both seats qualify. A solo player can already use QUIC. Keep an existing relay while negotiating direct. After direct failure use individual relays. |
+| `direct_first` | Prefer coordinated RTC once both seats qualify. Probe QUIC and WebRTC concurrently when both are eligible. Keep playing over HTTPS until a path is confirmed. A solo player can already use QUIC. Keep an existing relay while negotiating direct. After direct failure use individual relays. |
 | `relay_first` | Try each relay independently. Permit RTC for two seats after both have failed to establish or maintain QUIC. A working QUIC seat can keep playing with an HTTPS seat. |
 | `private` | Allow QUIC and HTTPS. Reject RTC signaling and direct readiness. |
 | `https` | Only HTTPS. Reject relay tickets and RTC. |
+
+The server includes each queued RTC offer or answer once. In a direct-first room a QUIC upgrade can overtake that response. The browser SDK accepts just the signal from the immediately preceding HTTPS transport generation if the membership is unchanged, both snapshots permit direct play, and the peer connection is still open for negotiation. It discards old inputs and route metadata. A membership change invalidates pending signals.
 
 RTC requires a capacity of two and two occupied seats. Seat 0 creates `qm-input` with `ordered:false,maxRetransmits:0`. Send `signal:{"type":"offer","sdp":"<local SDP>"}` on HTTPS exchange. Seat 1 sends the answer. Gather ICE candidates up to the probe timeout. There is no TURN. Both peers send `{"kind":"probe","generation":3,"nonce":"<uuid>"}` and echo the other's nonce with `kind:"echo"`. Direct packets use the room generation and the current channel identity. Derive the sender from the channel.
 
