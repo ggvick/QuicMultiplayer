@@ -52,9 +52,12 @@ impl Player {
         self.auth.expires > t && self.last + l.reconnect_s * 1000 > t
     }
     fn reset(&mut self) {
-        self.vote = None;
         self.inputs.clear();
         self.signal = None;
+        self.reset_probe();
+    }
+    fn reset_probe(&mut self) {
+        self.vote = None;
         self.echoes.clear();
         self.probed = 0;
         self.probe.clear();
@@ -722,7 +725,9 @@ impl Core {
         let p = r.players.get_mut(&s).ok_or(Denied)?;
         p.ticket = None;
         p.link = Some(ticket.into());
-        p.reset();
+        // Attaching a candidate link does not change generation or path.
+        // HTTPS inputs and an in-flight offer/answer must remain deliverable.
+        p.reset_probe();
         Ok(())
     }
     pub fn linked(&self, link: &str, t: u64) -> bool {

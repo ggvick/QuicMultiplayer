@@ -338,3 +338,30 @@ fn summary_excludes_credentials_room_ids_and_payloads() {
         assert!(!output.contains(private));
     }
 }
+
+#[test]
+fn attaching_relay_preserves_pending_https_input_and_signal() {
+    let (mut c, mut a, mut b) = pair();
+    b.ticket = true;
+    let ticket = get(&mut c, &b).ticket.unwrap();
+    b.ticket = false;
+    // The other client may already have fallen back to RTC while we
+    // finish WebTransport authentication in the same HTTPS generation.
+    a.signal = Some(json!({"type": "offer", "sdp": "test"}));
+    get(&mut c, &a);
+    a.signal = None;
+    a.input = Some(Input {
+        seq: 1,
+        data: json!(7),
+    });
+    get(&mut c, &a);
+    c.attach(&ticket, ORIGIN, T).unwrap();
+    let snapshot = get(&mut c, &b);
+    assert_eq!(snapshot.inputs.len(), 1);
+    assert_eq!(
+        snapshot.signal,
+        Some(json!({"type": "offer", "sdp": "test"}))
+    );
+    let next = get(&mut c, &b);
+    assert!(next.inputs.is_empty() && next.signal.is_none());
+}
